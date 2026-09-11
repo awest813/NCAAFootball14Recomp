@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=NCAA Football 14
+Comment=NCAA Football 14, recompiled for PC
+Exec=ncaafootball14 --gpu_plugin=xenos
+Icon=ncaafootball14
+Terminal=false
+Categories=Game;

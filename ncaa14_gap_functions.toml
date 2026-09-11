@@ -1,0 +1,9 @@
+# Real function extents for `.pdata` gaps. Base image 0.0.0.2 only.
+# Each extent deliberately spans the branch targets inside the function.
+
+[functions]
+0x835421D0 = { end = 0x83542278 }
+0x834AC178 = { end = 0x834AC1B0 }
+0x834AC258 = { end = 0x834AC260 }
+0x834AC260 = { end = 0x834AC268 }
+0x834AC268 = { end = 0x834AC2A0 }

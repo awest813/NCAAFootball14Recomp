@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Builds NCAAFootball14-x86_64.AppImage. Needs appimagetool on PATH or in
+# APPIMAGETOOL, with its type-2 runtime in APPIMAGE_RUNTIME for offline use.
+set -euo pipefail
+BUILD="${1:?build dir}"; SDKLIB="${2:?sdk lib dir}"; OUT="${3:-$PWD}"
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+TOOL="${APPIMAGETOOL:-appimagetool}"
+APPDIR="$(mktemp -d)/AppDir"
+mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/256x256/apps"
+cp "$BUILD/ncaafootball14" "$APPDIR/usr/bin/"
+# The executable finds these beside itself ($ORIGIN); the GPU plugin is
+# loaded from the executable's directory by name.
+for lib in librexruntime.so librexgpu-xenos.so libTracyClient.so; do [ -f "$SDKLIB/$lib" ] && cp "$SDKLIB/$lib" "$APPDIR/usr/bin/"; done
+# A newer C++ runtime than the target may have, when the build names one.
+for lib in ${EXTRA_LIBS:-}; do cp -L "$lib" "$APPDIR/usr/bin/"; done
+strip --strip-unneeded "$APPDIR/usr/bin/"*.so* "$APPDIR/usr/bin/ncaafootball14" 2>/dev/null || true
+# The licence travels with every binary distribution; the app's own if it
+# has one, else the SDK's, whose terms require the notice.
+LICENSE_SRC="${LICENSE_FILE:-$HERE/LICENSE}"
+[ -f "$LICENSE_SRC" ] || { echo "no licence file at $LICENSE_SRC; set LICENSE_FILE" >&2; exit 1; }
+cp "$LICENSE_SRC" "$APPDIR/LICENSE.txt"
+cp "$HERE/packaging/linux/ncaafootball14.desktop" "$APPDIR/"
+cp "$HERE/packaging/linux/ncaafootball14.desktop" "$APPDIR/usr/share/applications/"
+cp "$HERE/packaging/linux/ncaafootball14.png" "$APPDIR/ncaafootball14.png"
+cp "$HERE/packaging/linux/ncaafootball14.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/ncaafootball14.png"
+ln -sf ncaafootball14.png "$APPDIR/.DirIcon"
+ln -sf usr/bin/ncaafootball14 "$APPDIR/AppRun"
+mkdir -p "$OUT"
+RUNTIME_ARG=(); [ -n "${APPIMAGE_RUNTIME:-}" ] && RUNTIME_ARG=(--runtime-file "$APPIMAGE_RUNTIME")
+ARCH=x86_64 $TOOL "${RUNTIME_ARG[@]}" "$APPDIR" "$OUT/NCAAFootball14-x86_64.AppImage"
+rm -rf "$(dirname "$APPDIR")"
+ls -la "$OUT/NCAAFootball14-x86_64.AppImage"

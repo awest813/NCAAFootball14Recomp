@@ -1,0 +1,36 @@
+# Branch targets declared as function starts, filtered against known boundaries.
+# Base image 0.0.0.2 only. Regenerate, do not hand-edit.
+
+[functions]
+0x82B7C7C0 = { }
+0x82CBD73C = { }
+0x82CBD76C = { }
+0x82CBD778 = { }
+0x82CBD7AC = { }
+0x82CBD7B8 = { }
+0x82CBD7C4 = { }
+0x82CBD7D8 = { }
+0x82CBD7E4 = { }
+0x82CBD7FC = { }
+0x82CBD808 = { }
+0x82CBD814 = { }
+0x82CBD820 = { }
+0x82CBF278 = { }
+0x82CBF284 = { }
+0x82D6535C = { }
+0x82D6539C = { }
+0x82D653A8 = { }
+0x82D653B4 = { }
+0x82D653C4 = { }
+0x82D653D0 = { }
+0x82D653DC = { }
+0x82D67C68 = { }
+0x82D67C74 = { }
+0x82D67C80 = { }
+0x82D68EBC = { }
+0x82D8B4BC = { }
+0x82D8B4C8 = { }
+0x82D8B4D4 = { }
+0x8365E250 = { }
+0x8365E25C = { }
+0x8365E268 = { }

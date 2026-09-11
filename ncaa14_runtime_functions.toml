@@ -1,0 +1,7 @@
+# Functions the runtime calls that no static scan finds. Base image 0.0.0.2.
+# No size is given: they sit in .pdata gaps, with no extent to state.
+
+[functions]
+0x824F0B68 = { }
+0x82DD7FD8 = { }
+0x833E6258 = { }

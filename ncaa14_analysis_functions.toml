@@ -1,0 +1,29 @@
+# Function starts recovered from codegen, filtered against known boundaries.
+# Base image 0.0.0.2 only. Regenerate, do not hand-edit.
+
+[functions]
+0x82445458 = { }
+0x82B83280 = { }
+0x82B83560 = { }
+0x82EE13A0 = { }
+0x82F4CC08 = { }
+0x83027D70 = { }
+0x83029868 = { }
+0x836B2B20 = { }
+0x836B3EF0 = { }
+0x8378E088 = { }
+0x8378E2D8 = { }
+0x8378E528 = { }
+0x8378E778 = { }
+0x8378E9C8 = { }
+0x8378EC18 = { }
+0x8378F0B8 = { }
+0x8378F558 = { }
+0x8378F7A8 = { }
+0x8378F9F8 = { }
+0x8378FC48 = { }
+0x8378FED8 = { }
+0x837B5F88 = { }
+0x837B61B0 = { }
+0x837BF8B8 = { }
+0x837C0330 = { }
