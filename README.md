@@ -21,8 +21,9 @@ Download from the Releases page.
 - **Linux:** make the AppImage executable and run it.
 
 On first run the launcher asks for your disc image (`.iso`) and extracts it.
-It then offers College Football Revamped if you have the mod's files. After
-that the launcher opens straight to PLAY.
+It then offers College Football Revamped if you have the mod's files: one
+folder holding its six archives with `DLC.rar` beside them. The launcher
+unpacks and installs the packages. After that it opens straight to PLAY.
 
 Requirements: 64-bit Windows 10 or newer with a Direct3D 12 GPU, or a
 Linux distribution with glibc 2.35 or newer (Ubuntu 22.04, Debian 12,
