@@ -1260,6 +1260,21 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
         defaults_(std::move(defaults)),
         resume_(std::move(resume)) {
     game_dir_ = PathToUtf8(defaults_.game_data_root);
+    if (!IsGameDir(PathFromUtf8(game_dir_))) {
+      std::error_code ec;
+      const std::filesystem::path candidates[] = {
+          defaults_.user_data_root / "game",
+          rex::filesystem::GetExecutableFolder() / "game",
+          std::filesystem::current_path(ec) / "assets" / "game",
+      };
+      for (const auto& candidate : candidates) {
+        if (IsGameDir(candidate)) {
+          game_dir_ = PathToUtf8(candidate);
+          REXLOG_INFO("[launcher] auto-detected game directory '{}'", game_dir_);
+          break;
+        }
+      }
+    }
     scale_index_ = std::clamp(rex::cvar::Query<int32_t>("draw_resolution_scale_x"), 1, kScaleCount) - 1;
     {
       const std::string fx = rex::cvar::Query<std::string>("present_effect");
@@ -1414,7 +1429,7 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
           }
         }
         if (nav_.back) app_context_.QuitFromUIThread();
-        if (ImGui::IsKeyPressed(ImGuiKey_M)) CardButton();
+        if (nav_.mod_action) CardButton();
       }
 
       const float margin = 3.0f * fs;
@@ -1431,6 +1446,11 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
         x = DrawPrompt(dl, type, x, y, AcceptCap(), focus_ == kTileControls ? "CONTROLS" : "PLAY", !busy);
         x = DrawPrompt(dl, type, x, y, BackCap(), "QUIT", true);
         x = DrawPrompt(dl, type, x, y, nullptr, "CHANGE", !busy);
+        if (focus_ == kTileMod) {
+          const bool has_pack =
+              mod_index_ > 0 && mods_[mod_index_ - 1].dlc && !mods_[mod_index_ - 1].pack.empty();
+          x = DrawPrompt(dl, type, x, y, ModCap(), has_pack ? "CHANGE PACK" : "INSTALL MOD", !busy);
+        }
 
         // Only transient messages on the right: extraction progress, and the
         // result of an action. Nothing is shown otherwise.
@@ -1530,26 +1550,33 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
     return text;
   }
 
-  // Changes a stepper tile's value by one notch, wrapping.
+  // Changes a stepper tile's value by one notch, wrapping, and persists it.
   void Step(int tile, int direction) {
+    bool changed = false;
     switch (tile) {
       case kTileMod: {
         const int count = static_cast<int>(mods_.size()) + 1;
-        mod_index_ = (mod_index_ + direction + count) % count;
+        const int next = (mod_index_ + direction + count) % count;
+        changed = (next != mod_index_);
+        mod_index_ = next;
         break;
       }
       case kTileScale:
         scale_index_ = (scale_index_ + direction + kScaleCount) % kScaleCount;
+        changed = true;
         break;
       case kTileSharpen:
         sharpen_index_ = (sharpen_index_ + direction + kSharpenCount) % kSharpenCount;
+        changed = true;
         break;
       case kTileFullscreen:
         fullscreen_ = !fullscreen_;
+        changed = true;
         break;
       default:
         break;
     }
+    if (changed && IsGameDir(PathFromUtf8(game_dir_))) SaveChoices();
   }
 
   // Draws an image scaled to fill the rectangle, cropping the overflow evenly.
@@ -1603,7 +1630,21 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
     const bool hot = ImGui::IsItemHovered();
     const ImVec2 mouse_delta = ImGui::GetIO().MouseDelta;
     if (hot && (mouse_delta.x != 0.0f || mouse_delta.y != 0.0f)) focus_ = tile;
-    if (tile == kTileControls && tile_pressed && !busy) OpenControls();
+    if (!busy && tile_pressed) {
+      if (tile == kTileControls) {
+        OpenControls();
+      } else if (focus_ == tile || tile == kTileFullscreen) {
+        focus_ = tile;
+        Step(tile, +1);
+      } else {
+        focus_ = tile;
+      }
+    }
+    if (!busy && hot && tile != kTileControls) {
+      const float wheel = ImGui::GetIO().MouseWheel;
+      if (wheel > 0.0f) Step(tile, +1);
+      else if (wheel < 0.0f) Step(tile, -1);
+    }
     const bool focused = focus_ == tile;
 
     ImVec2 cmin = tmin, cmax = tmax;
@@ -1644,8 +1685,8 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
     const char* small_line = nullptr;
     std::string mod_name;
     static const char* kScaleBig[kScaleCount] = {"1x", "2x", "3x", "4x", "5x", "6x", "7x"};
-    static const char* kScaleSmall[kScaleCount] = {"1280x720",  "2560x1440", "3840x2160", "5120x2880",
-                                                   "6400x3600", "7680x4320", "8960x5040"};
+    static const char* kScaleSmall[kScaleCount] = {"720p Native", "1440p (Rec.)", "4K UHD", "5K",
+                                                   "6K",          "8K",           "9K"};
     switch (tile) {
       case kTileMod:
         if (mod_index_ == 0) {
@@ -1962,6 +2003,40 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
     const float dp = fs * Fonts::kDisplayRatio;
     const ImVec2 hp(margin, type.Snap(2.6f * fs));
     dl->AddText(type.display, dp, hp, kPen, "CONTROLS");
+    // Mouse-friendly header actions aligned right with the two columns.
+    if (capturing_ < 0) {
+      const float right_edge = margin + 2.0f * col_w + col_gap;
+      const float bh = 2.2f * fs;
+      const float by = type.Snap(hp.y + (dp - bh) * 0.5f);
+      const float bs = fs * Fonts::kButtonRatio * 1.15f;
+      const float bpad = 1.0f * fs;
+      const float pen_t = std::max(2.0f, std::round(0.12f * fs * type.scale)) / type.scale;
+      auto header_btn = [&](float right_x, const char* id, const char* text) -> std::pair<bool, float> {
+        const ImVec2 ts = type.button->CalcTextSizeA(bs, FLT_MAX, 0.0f, text);
+        const float bw = ts.x + 2.0f * bpad;
+        const ImVec2 bmin(type.Snap(right_x - bw), by);
+        const ImVec2 bmax(type.Snap(right_x), type.Snap(by + bh));
+        ImGui::SetCursorScreenPos(bmin);
+        const bool pressed = ImGui::InvisibleButton(id, ImVec2(bw, bh));
+        const bool hot = ImGui::IsItemHovered();
+        if (hot) dl->AddRectFilled(bmin, bmax, IM_COL32(0, 0, 0, 18));
+        dl->AddRectFilled(bmin, ImVec2(bmax.x, bmin.y + pen_t), kPen);
+        dl->AddRectFilled(ImVec2(bmin.x, bmax.y - pen_t), bmax, kPen);
+        dl->AddRectFilled(bmin, ImVec2(bmin.x + pen_t, bmax.y), kPen);
+        dl->AddRectFilled(ImVec2(bmax.x - pen_t, bmin.y), bmax, kPen);
+        dl->AddText(type.button, bs, ImVec2(bmin.x + (bw - ts.x) * 0.5f, bmin.y + (bh - ts.y) * 0.5f), kPen, text);
+        return {pressed, bmin.x};
+      };
+      const auto [back_pressed, back_left] = header_btn(right_edge, "##controls_back", "BACK");
+      const auto [reset_pressed, reset_left] = header_btn(back_left - 0.8f * fs, "##controls_reset_all", "RESET ALL");
+      (void)reset_left;
+      if (reset_pressed) {
+        for (int i = 0; i < kBindCount; ++i) {
+          rex::cvar::SetFlagByName(kBinds[i].cvar, BindDefault(kBinds[i].cvar));
+        }
+      }
+      if (back_pressed) CloseControls();
+    }
     const float top = hp.y + dp + 1.4f * fs;
     const float row_h = std::min(2.7f * fs, (size.y - bar_h - 1.5f * fs - top) / kBindRows);
     const float name_size = 1.35f * fs, cap_size = 1.1f * fs;
@@ -2239,10 +2314,19 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
 
   void DrawFirstRun(ImDrawList* dl, const Type& type, ImVec2 size, bool busy, bool mod_step) {
     const float fs = type.fs;
-    // Enter is the block, Escape quits; everything else is a click.
+    struct Action { const char* text; void (LauncherDialog::*fn)(); };
+    static const Action kGameActions[] = {{"SELECT DISC IMAGE", &LauncherDialog::BrowseGameFile},
+                                          {"SELECT FOLDER", &LauncherDialog::BrowseFolder}};
+    static const Action kModActions[] = {{"ADD REVAMPED", &LauncherDialog::BrowseModFolder},
+                                         {"SKIP FOR NOW", &LauncherDialog::SkipModStep}};
+    const Action* actions = mod_step ? kModActions : kGameActions;
+    const int action_count = 2;
+    first_run_focus_ = std::clamp(first_run_focus_, 0, action_count - 1);
     if (!busy) {
+      if (nav_.left || nav_.up) first_run_focus_ = (first_run_focus_ + action_count - 1) % action_count;
+      if (nav_.right || nav_.down) first_run_focus_ = (first_run_focus_ + 1) % action_count;
       if (nav_.back) app_context_.QuitFromUIThread();
-      if (nav_.accept) mod_step ? BrowseModFolder() : BrowseGameFile();
+      if (nav_.accept) (this->*actions[first_run_focus_].fn)();
     }
     const ImU32 kInkBlack = IM_COL32(18, 18, 18, 255);
     const ImU32 kBody = IM_COL32(46, 46, 46, 255);
@@ -2266,8 +2350,9 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
 
     const float pp = fs * Fonts::kProseRatio;
     const char* claim = mod_step ? "College Football Revamped: current teams, uniforms and rosters. One folder: its six "
-                                   "archives with DLC.rar beside them."
-                                 : "Your NCAA Football 14 disc image (.iso).";
+                                   "archives with DLC.rar beside them, or drop the folder here."
+                                 : "Your NCAA Football 14 disc image (.iso) or extracted game folder, or drop it onto "
+                                   "this window.";
     y = DrawParagraph(dl, type.prose, pp, pp * 1.45f, margin, y, column, kBody, claim) + 0.8f * fs;
 
     // The action: the PRESS START block, and an outlined block beside it.
@@ -2307,12 +2392,6 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
       dl->AddText(type.prose, pp, ImVec2(type.Snap(margin), type.Snap(y)), kBody, running_text.c_str());
       y += pp * 1.45f;
     } else {
-      struct Action { const char* text; void (LauncherDialog::*fn)(); };
-      static const Action kGameActions[] = {{"SELECT DISC IMAGE", &LauncherDialog::BrowseGameFile}};
-      static const Action kModActions[] = {{"ADD REVAMPED", &LauncherDialog::BrowseModFolder},
-                                           {"SKIP FOR NOW", &LauncherDialog::SkipModStep}};
-      const Action* actions = mod_step ? kModActions : kGameActions;
-      const int action_count = mod_step ? 2 : 1;
       const float pad = 1.6f * fs, gap = 1.0f * fs;
       float bx = margin;
       for (int i = 0; i < action_count; ++i) {
@@ -2325,6 +2404,8 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
         const bool pressed = ImGui::InvisibleButton(a.text, ImVec2(bmax.x - bmin.x, bmax.y - bmin.y));
         ImGui::EndDisabled();
         const bool hot = !busy && ImGui::IsItemHovered();
+        const ImVec2 mouse_delta = ImGui::GetIO().MouseDelta;
+        if (hot && (mouse_delta.x != 0.0f || mouse_delta.y != 0.0f)) first_run_focus_ = i;
         const ImVec2 tp(type.Snap(bmin.x + pad), type.Snap(bmin.y + (block_h - ts.y) * 0.5f));
         if (i == 0) {
           DrawPressStartBlock(dl, bmin, bmax, fs, !busy, hot);
@@ -2338,6 +2419,15 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
           dl->AddRectFilled(bmin, ImVec2(bmin.x + t, bmax.y), kInkBlack);
           dl->AddRectFilled(ImVec2(bmax.x - t, bmin.y), bmax, kInkBlack);
           dl->AddText(action_font, ap, tp, busy ? kGrey : kInkBlack, a.text);
+        }
+        if (!busy && i == first_run_focus_) {
+          const float o = 0.35f * fs;
+          const float rt = std::max(2.0f, std::round(0.22f * fs * type.scale)) / type.scale;
+          const ImVec2 rmin(bmin.x - o, bmin.y - o), rmax(bmax.x + o, bmax.y + o);
+          dl->AddRectFilled(rmin, ImVec2(rmax.x, rmin.y + rt), kInkBlack);
+          dl->AddRectFilled(ImVec2(rmin.x, rmax.y - rt), rmax, kInkBlack);
+          dl->AddRectFilled(rmin, ImVec2(rmin.x + rt, rmax.y), kInkBlack);
+          dl->AddRectFilled(ImVec2(rmax.x - rt, rmin.y), rmax, kInkBlack);
         }
         if (pressed) (this->*a.fn)();
         bx = bmax.x + gap;
@@ -2368,7 +2458,8 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
     dl->AddRectFilled(bmin, ImVec2(size.x, bmin.y + 0.1f * fs), IM_COL32(255, 255, 255, 40));
     float x = margin * 0.45f;
     const float py = bmin.y + bar_h * 0.5f;
-    x = DrawPrompt(dl, type, x, py, AcceptCap(), mod_step ? "ADD REVAMPED" : "SELECT DISC IMAGE", !busy);
+    x = DrawPrompt(dl, type, x, py, AcceptCap(), actions[first_run_focus_].text, !busy);
+    x = DrawPrompt(dl, type, x, py, nullptr, "SWITCH", !busy);
     DrawPrompt(dl, type, x, py, BackCap(), "QUIT", true);
   }
 
@@ -3072,13 +3163,15 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
   // navigation edges for this frame.
   void PollPad() {
     Nav nav;
-    nav.up = ImGui::IsKeyPressed(ImGuiKey_UpArrow);
-    nav.down = ImGui::IsKeyPressed(ImGuiKey_DownArrow) || ImGui::IsKeyPressed(ImGuiKey_Tab);
+    const bool shift = ImGui::GetIO().KeyShift;
+    nav.up = ImGui::IsKeyPressed(ImGuiKey_UpArrow) || (shift && ImGui::IsKeyPressed(ImGuiKey_Tab));
+    nav.down = ImGui::IsKeyPressed(ImGuiKey_DownArrow) || (!shift && ImGui::IsKeyPressed(ImGuiKey_Tab));
     nav.left = ImGui::IsKeyPressed(ImGuiKey_LeftArrow);
     nav.right = ImGui::IsKeyPressed(ImGuiKey_RightArrow);
     nav.accept = ImGui::IsKeyPressed(ImGuiKey_Enter);
     nav.back = ImGui::IsKeyPressed(ImGuiKey_Escape);
     nav.reset = ImGui::IsKeyPressed(ImGuiKey_Backspace);
+    nav.mod_action = ImGui::IsKeyPressed(ImGuiKey_M);
     if (pad_.subsystem) {
       if (pad_.gamepad && !SDL_GamepadConnected(pad_.gamepad)) {
         SDL_CloseGamepad(pad_.gamepad);
@@ -3107,9 +3200,12 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
       }
       if (pad_.gamepad) {
         static const SDL_GamepadButton kButtons[Pad::kCount] = {
-            SDL_GAMEPAD_BUTTON_DPAD_UP,   SDL_GAMEPAD_BUTTON_DPAD_DOWN, SDL_GAMEPAD_BUTTON_DPAD_LEFT,
-            SDL_GAMEPAD_BUTTON_DPAD_RIGHT, SDL_GAMEPAD_BUTTON_SOUTH,     SDL_GAMEPAD_BUTTON_EAST,
-            SDL_GAMEPAD_BUTTON_WEST,       SDL_GAMEPAD_BUTTON_START};
+            SDL_GAMEPAD_BUTTON_DPAD_UP,        SDL_GAMEPAD_BUTTON_DPAD_DOWN,
+            SDL_GAMEPAD_BUTTON_DPAD_LEFT,      SDL_GAMEPAD_BUTTON_DPAD_RIGHT,
+            SDL_GAMEPAD_BUTTON_SOUTH,          SDL_GAMEPAD_BUTTON_EAST,
+            SDL_GAMEPAD_BUTTON_WEST,           SDL_GAMEPAD_BUTTON_START,
+            SDL_GAMEPAD_BUTTON_LEFT_SHOULDER,  SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,
+            SDL_GAMEPAD_BUTTON_NORTH};
         bool edge[Pad::kCount];
         for (int i = 0; i < Pad::kCount; ++i) {
           const bool now = SDL_GetGamepadButton(pad_.gamepad, kButtons[i]);
@@ -3127,8 +3223,8 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
         };
         const int dx = step_axis(ax, pad_.stick_x);
         const int dy = step_axis(ay, pad_.stick_y);
-        nav.up = nav.up || edge[0] || (dy < 0 && pad_.stick_y >= 0);
-        nav.down = nav.down || edge[1] || (dy > 0 && pad_.stick_y <= 0);
+        nav.up = nav.up || edge[0] || edge[8] || (dy < 0 && pad_.stick_y >= 0);
+        nav.down = nav.down || edge[1] || edge[9] || (dy > 0 && pad_.stick_y <= 0);
         nav.left = nav.left || edge[2] || (dx < 0 && pad_.stick_x >= 0);
         nav.right = nav.right || edge[3] || (dx > 0 && pad_.stick_x <= 0);
         pad_.stick_x = dx;
@@ -3136,6 +3232,7 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
         nav.accept = nav.accept || edge[4] || edge[7];
         nav.back = nav.back || edge[5];
         nav.reset = nav.reset || edge[6];
+        nav.mod_action = nav.mod_action || edge[10];
       }
     }
     nav_ = nav;
@@ -3156,6 +3253,7 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
   const char* AcceptCap() const { return pad_.gamepad ? "A" : "ENTER"; }
   const char* BackCap() const { return pad_.gamepad ? "B" : "ESC"; }
   const char* ResetCap() const { return pad_.gamepad ? "X" : "BACKSPACE"; }
+  const char* ModCap() const { return pad_.gamepad ? "Y" : "M"; }
 
   void LaunchNow() {
     const std::filesystem::path game_dir = PathFromUtf8(game_dir_);
@@ -3213,7 +3311,7 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
   // The pad the launcher polls while no runtime exists, and this frame's
   // merged keyboard and pad navigation.
   struct Pad {
-    static constexpr int kCount = 8;
+    static constexpr int kCount = 11;
     bool subsystem = false;
     SDL_Gamepad* gamepad = nullptr;
     std::string name;
@@ -3222,8 +3320,10 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
     int stick_y = 0;
   } pad_;
   struct Nav {
-    bool up = false, down = false, left = false, right = false, accept = false, back = false, reset = false;
+    bool up = false, down = false, left = false, right = false, accept = false, back = false, reset = false,
+         mod_action = false;
   } nav_;
+  int first_run_focus_ = 0;
   bool controls_page_ = false;
   int controls_focus_ = 0;
   int capturing_ = -1;
