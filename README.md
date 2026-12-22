@@ -1,6 +1,6 @@
 # NCAA Football 14 Recompiled
 
-A native Windows and Linux port of NCAA Football 14 (Xbox 360), made with
+A native Windows, Linux, and macOS port of NCAA Football 14 (Xbox 360), made with
 the [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk). You need your own
 disc image. No game content is included here or in the releases.
 
@@ -19,19 +19,24 @@ Download from the Releases page.
   will say it protected your PC because the build is not signed: More info,
   then Run anyway.
 - **Linux:** make the AppImage executable and run it.
+- **macOS:** open the `.dmg`, drag `NCAA Football 14.app` to Applications, and
+  launch it (on first launch, right-click → Open if Gatekeeper warns about an
+  unsigned app).
 
 On first run the launcher asks for your disc image (`.iso`) and extracts it.
 It then offers College Football Revamped if you have the mod's files: one
 folder holding its six archives with `DLC.rar` beside them. The launcher
 unpacks and installs the packages. After that it opens straight to PLAY.
 
-Requirements: 64-bit Windows 10 or newer with a Direct3D 12 GPU, or a
+Requirements: 64-bit Windows 10 or newer with a Vulkan or Direct3D 12 GPU, a
 Linux distribution with glibc 2.35 or newer (Ubuntu 22.04, Debian 12,
-Fedora 36, SteamOS 3.5 or anything more recent) with a Vulkan GPU; a
-processor with SSE4.2.
+Fedora 36, SteamOS 3.5 or anything more recent) with a Vulkan GPU, or macOS 13
+(Ventura) or newer on Apple Silicon or Intel with MoltenVK/Vulkan; a processor
+with SSE4.2 on x86_64.
 
 Everything the game writes lives in `%LOCALAPPDATA%\ncaafootball14` on
-Windows and `~/.local/share/ncaafootball14` on Linux.
+Windows, `~/.local/share/ncaafootball14` on Linux, and
+`~/Library/Application Support/ncaafootball14` on macOS.
 
 ## Building from source
 
@@ -75,7 +80,10 @@ the same steps with the Windows presets; a release build passes
 `-DCMAKE_C_FLAGS=-march=x86-64-v2 -DCMAKE_CXX_FLAGS=-march=x86-64-v2` to
 both, which is where the SSE4.2 requirement comes from.
 `tools/release_linux.sh` builds the release AppImage inside an Ubuntu 22.04
-container, and `tools\release_windows.ps1` builds the Windows zip.
+container, `tools\release_windows.ps1` builds the Windows zip, and on macOS
+`tools/mac_build_sdk.sh`, `tools/mac_build_app.sh`, and `tools/package_macos.sh`
+build the SDK, app, and `.dmg` bundle (requires Xcode Command Line Tools 16+ or
+Homebrew LLVM Clang 18+, `cmake`, `ninja`, and `molten-vk` / `vulkan-loader`).
 
 ## Licence
 

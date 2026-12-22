@@ -1,0 +1,49 @@
+name: macOS Build & Verify
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  macos-arm64:
+    runs-on: macos-15
+    steps:
+      - name: Checkout NCAAFootball14Recomp
+        uses: actions/checkout@v4
+        with:
+          path: NCAAFootball14Recomp
+
+      - name: Checkout rexglue-sdk (ncaa14)
+        uses: actions/checkout@v4
+        with:
+          repository: awest813/rexglue-sdk
+          ref: ncaa14
+          submodules: recursive
+          path: rexglue-sdk
+
+      - name: Install build dependencies
+        run: |
+          brew install cmake ninja molten-vk vulkan-loader
+
+      - name: Validate macOS packaging scripts and plist
+        run: |
+          cd NCAAFootball14Recomp
+          bash -n tools/mac_build_sdk.sh tools/mac_build_app.sh tools/package_macos.sh
+          plutil -lint packaging/macos/Info.plist.in
+
+      - name: Build and install ReXGlue SDK (macos-arm64)
+        run: |
+          cd NCAAFootball14Recomp
+          chmod +x tools/mac_build_sdk.sh tools/mac_build_app.sh tools/package_macos.sh
+          ./tools/mac_build_sdk.sh
+
+      - name: Configure and build ncaa14_mod_install_test (macos-arm64)
+        run: |
+          cd NCAAFootball14Recomp
+          SDK_INSTALL="$PWD/../rexglue-sdk/out/install/macos-arm64"
+          cmake --preset macos-arm64-release -DCMAKE_PREFIX_PATH="$SDK_INSTALL"
+          cmake --build out/build/macos-arm64-release --target ncaa14_mod_install_test --parallel "$(sysctl -n hw.ncpu)"
+          ./out/build/macos-arm64-release/ncaa14_mod_install_test --help || true

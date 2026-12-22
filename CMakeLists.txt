@@ -20,7 +20,11 @@ foreach(opt ENABLE_TEST ENABLE_TAR ENABLE_CPIO ENABLE_CAT ENABLE_UNZIP ENABLE_IN
 endforeach()
 # libarchive's random source on Windows calls BCrypt whether or not CNG is
 # enabled, and only ENABLE_CNG links bcrypt.
-set(ENABLE_CNG ON CACHE BOOL "" FORCE)
+if(WIN32)
+    set(ENABLE_CNG ON CACHE BOOL "" FORCE)
+else()
+    set(ENABLE_CNG OFF CACHE BOOL "" FORCE)
+endif()
 set(BUILD_SHARED_LIBS OFF)
 FetchContent_Declare(libarchive
     GIT_REPOSITORY https://github.com/libarchive/libarchive.git
@@ -73,6 +77,11 @@ target_link_libraries(ncaafootball14 PRIVATE ncaa14_unpack)
 if(WIN32)
     target_link_libraries(ncaafootball14 PRIVATE winmm)
     target_compile_definitions(ncaafootball14 PRIVATE _CRT_SECURE_NO_WARNINGS)
+elseif(APPLE)
+    set_target_properties(ncaafootball14 PROPERTIES
+        BUILD_RPATH "@executable_path;@executable_path/../Frameworks"
+        INSTALL_RPATH "@executable_path;@executable_path/../Frameworks"
+    )
 endif()
 
 # Standalone check of the launcher's mod installer; runs without a window, so
