@@ -127,7 +127,7 @@ inline void DumpPlayers(uint8_t* base, uint32_t player_renderer) {
 
 inline void Dump(uint8_t* base) {
   const uint32_t renderer = Load32(base, kShadowRenderer);
-  if (!renderer) {
+  if (!GuestReadable(renderer)) {
     REXLOG_INFO("[shadow] renderer not created yet");
     return;
   }

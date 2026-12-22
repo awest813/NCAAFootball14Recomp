@@ -17,11 +17,17 @@ int main(int argc, char** argv) {
   // Unbuffered, so a crash later cannot swallow what was already reported.
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   rex::InitLoggingEarly();
-  const std::filesystem::path source = argv[1], stock = argv[2], mods = argv[3];
+  const std::filesystem::path source = ncaa14::launcher::PathFromUtf8(argv[1]);
+  const std::filesystem::path stock = ncaa14::launcher::PathFromUtf8(argv[2]);
+  const std::filesystem::path mods = ncaa14::launcher::PathFromUtf8(argv[3]);
   const auto check = ncaa14::launcher::InstallJob::Inspect(source, stock);
-  std::printf("%zu archive(s) offered\n", check.archives.size());
-  for (const auto& [from, name] : check.archives) std::printf("  %s -> %s\n", from.filename().string().c_str(), name.c_str());
-  std::printf("%zu package(s) in %s\n", check.packages.size(), check.dlc.empty() ? "(no dlc folder)" : check.dlc.string().c_str());
+  std::printf("%zu archive(s) offered (from %s)\n", check.archives.size(),
+              ncaa14::launcher::PathToUtf8(check.source_dir).c_str());
+  for (const auto& [from, name] : check.archives) {
+    std::printf("  %s -> %s\n", ncaa14::launcher::PathToUtf8(from.filename()).c_str(), name.c_str());
+  }
+  std::printf("%zu package(s) in %s\n", check.packages.size(),
+              check.dlc.empty() ? "(no dlc folder)" : ncaa14::launcher::PathToUtf8(check.dlc).c_str());
   if (!check.complete()) {
     std::printf("REFUSED: %s\n", check.problem.c_str());
     return 3;
@@ -36,6 +42,10 @@ int main(int argc, char** argv) {
     if (job.waiting()) {
       const auto choice = job.choice();
       std::printf("choice in '%s': %zu options\n", choice.folder.c_str(), choice.options.size());
+      if (choice.options.empty()) {
+        std::fprintf(stderr, "FAILED: choice '%s' had no options\n", choice.folder.c_str());
+        return 1;
+      }
       for (const auto& option : choice.options) std::printf("  %s\n", option.filename().string().c_str());
       job.Choose(choice.options.front());
       continue;

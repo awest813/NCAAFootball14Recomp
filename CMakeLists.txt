@@ -48,6 +48,11 @@ if(WIN32)
     endif()
     enable_language(RC)
     set(PACKAGING_WINDOWS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/packaging/windows")
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64|aarch64")
+        set(NCAA14_MANIFEST_ARCH "arm64")
+    else()
+        set(NCAA14_MANIFEST_ARCH "amd64")
+    endif()
     configure_file(packaging/windows/ncaafootball14.manifest
                    ncaafootball14.manifest @ONLY)
     configure_file(packaging/windows/ncaafootball14.rc.in
@@ -65,6 +70,10 @@ endif()
 # the executable's directory, not through LD_LIBRARY_PATH.
 rexglue_setup_target(ncaafootball14 GPU_PLUGINS xenos)
 target_link_libraries(ncaafootball14 PRIVATE ncaa14_unpack)
+if(WIN32)
+    target_link_libraries(ncaafootball14 PRIVATE winmm)
+    target_compile_definitions(ncaafootball14 PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
 
 # Standalone check of the launcher's mod installer; runs without a window, so
 # it can be exercised on any build machine.

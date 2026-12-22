@@ -24,6 +24,8 @@ def ver(v): return f"{(v>>28)&0xF}.{(v>>24)&0xF}.{(v>>8)&0xFFFF}.{v&0xFF}"
 
 def report(path,label):
     d=Path(path).read_bytes()
+    if len(d) < 0x18 or d[:4] != b"XEX2":
+        sys.exit(f"{path}: not an XEX2 file")
     print(f"\n{'='*70}\n{label}  {Path(path).name}\n{'='*70}")
     print(f"  {len(d):,} bytes   sha1 {hashlib.sha1(d).hexdigest()}")
     mf,pe,rs,si,n = struct.unpack_from(">IIIII",d,4)
@@ -52,5 +54,10 @@ def report(path,label):
     else:
         print("\n  (no DELTA_PATCH_DESCRIPTOR)")
 
-report(sys.argv[1],"BASE ")
-report(sys.argv[2],"PATCH")
+if len(sys.argv) < 2:
+    sys.exit(f"usage: {sys.argv[0]} <base.xex> [patch.xexp ...]")
+
+labels = ["BASE ", "PATCH"]
+for i, path in enumerate(sys.argv[1:]):
+    label = labels[i] if i < len(labels) else f"FILE{i+1}"
+    report(path, label)

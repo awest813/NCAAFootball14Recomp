@@ -6,13 +6,13 @@ if not defined REXGLUE_SDK set REXGLUE_SDK=%~dp0..\..\rexglue-sdk
 set SDKINST=%REXGLUE_SDK%\out\install\win-amd64
 cd /d "%~dp0.."
 echo [%date% %time%] reconfigure
-rmdir /s /q out\build\win-amd64-release
-cmake --preset win-amd64-release -Drexglue_DIR=%SDKINST:\=/%/lib/cmake/rexglue %* || goto :fail
+if exist out\build\win-amd64-release rmdir /s /q out\build\win-amd64-release
+cmake --preset win-amd64-release "-Drexglue_DIR=%SDKINST:\=/%/lib/cmake/rexglue" %* || goto :fail
 echo [%date% %time%] build
 cmake --build out\build\win-amd64-release --config Release --parallel 16 || goto :fail
 copy /y "%SDKINST%\bin\rexgpu-xenos.dll" out\build\win-amd64-release\ || goto :fail
 copy /y "%SDKINST%\bin\rexruntime.dll" out\build\win-amd64-release\ || goto :fail
-copy /y "%SDKINST%\bin\TracyClient.dll" out\build\win-amd64-release\ >nul
+if exist "%SDKINST%\bin\TracyClient.dll" copy /y "%SDKINST%\bin\TracyClient.dll" out\build\win-amd64-release\ >nul
 echo [%date% %time%] APP-BUILD-OK
 exit /b 0
 :fail

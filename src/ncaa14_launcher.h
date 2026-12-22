@@ -74,6 +74,17 @@ namespace ncaa14::launcher {
 // install into.
 constexpr uint32_t kTitleId = 0x454109B6;
 
+// Converts between UTF-8 strings (used by SDL dialogs, ImGui, and config) and
+// std::filesystem::path without mangling non-ASCII characters on Windows.
+inline std::filesystem::path PathFromUtf8(std::string_view text) {
+  return std::filesystem::path(
+      std::u8string_view(reinterpret_cast<const char8_t*>(text.data()), text.size()));
+}
+inline std::string PathToUtf8(const std::filesystem::path& path) {
+  const std::u8string u8 = path.u8string();
+  return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+}
+
 // Disc image extraction. An XDVDFS directory table is a binary tree of
 // variable-length entries; a subtree link of 0 or 0xFFFF means no child.
 class IsoExtractor {
@@ -124,7 +135,8 @@ class IsoExtractor {
       file_.clear();
       return out;
     }
-    Walk(table, 0, out, 0);
+    std::vector<uint8_t> visited(size / 4 + 1, 0);
+    Walk(table, 0, out, visited, 0);
     return out;
   }
 
@@ -132,17 +144,19 @@ class IsoExtractor {
   uint32_t root_size() const { return root_size_; }
 
   // Copies one file's bytes to `dst`, reporting progress through `done`.
-  bool CopyFile(const Entry& e, const std::filesystem::path& dst, std::atomic<uint64_t>& done) {
+  bool CopyFile(const Entry& e, const std::filesystem::path& dst, std::atomic<uint64_t>& done,
+                const std::atomic<bool>& cancel) {
     std::ofstream out(dst, std::ios::binary | std::ios::trunc);
     if (!out) return false;
-    std::vector<char> buffer(1u << 20);
+    if (copy_buffer_.empty()) copy_buffer_.resize(1u << 20);
     uint64_t remaining = e.size;
     file_.seekg(static_cast<std::streamoff>(partition_ + static_cast<uint64_t>(e.sector) * kSector));
     while (remaining > 0) {
-      const size_t chunk = static_cast<size_t>(std::min<uint64_t>(remaining, buffer.size()));
-      file_.read(buffer.data(), static_cast<std::streamsize>(chunk));
+      if (cancel.load(std::memory_order_acquire)) return false;
+      const size_t chunk = static_cast<size_t>(std::min<uint64_t>(remaining, copy_buffer_.size()));
+      file_.read(copy_buffer_.data(), static_cast<std::streamsize>(chunk));
       if (!file_) return false;
-      out.write(buffer.data(), static_cast<std::streamsize>(chunk));
+      out.write(copy_buffer_.data(), static_cast<std::streamsize>(chunk));
       if (!out) return false;
       remaining -= chunk;
       done.fetch_add(chunk, std::memory_order_relaxed);
@@ -156,12 +170,17 @@ class IsoExtractor {
   }
   static uint16_t Le16(const uint8_t* p) { return static_cast<uint16_t>(p[0] | (p[1] << 8)); }
 
-  void Walk(const std::vector<uint8_t>& t, uint32_t offset, std::vector<Entry>& out, int depth) {
+  void Walk(const std::vector<uint8_t>& t, uint32_t offset, std::vector<Entry>& out,
+            std::vector<uint8_t>& visited, int depth) {
     if (depth > 64 || offset + 14 > t.size()) return;
+    if (offset % 4 == 0) {
+      if (visited[offset / 4]) return;
+      visited[offset / 4] = 1;
+    }
     if (t[offset] == 0xFF && t[offset + 1] == 0xFF) return;  // padding
     const uint16_t left = Le16(&t[offset]);
     const uint16_t right = Le16(&t[offset + 2]);
-    if (left != 0 && left != 0xFFFF) Walk(t, left * 4u, out, depth + 1);
+    if (left != 0 && left != 0xFFFF) Walk(t, left * 4u, out, visited, depth + 1);
     Entry e;
     e.sector = Le32(&t[offset + 4]);
     e.size = Le32(&t[offset + 8]);
@@ -172,10 +191,11 @@ class IsoExtractor {
       e.directory = (attributes & 0x10) != 0;
       out.push_back(e);
     }
-    if (right != 0 && right != 0xFFFF) Walk(t, right * 4u, out, depth + 1);
+    if (right != 0 && right != 0xFFFF) Walk(t, right * 4u, out, visited, depth + 1);
   }
 
   std::ifstream file_;
+  std::vector<char> copy_buffer_;
   uint64_t partition_ = 0;
   uint32_t root_sector_ = 0;
   uint32_t root_size_ = 0;
@@ -185,6 +205,7 @@ class IsoExtractor {
 class ExtractionJob {
  public:
   ~ExtractionJob() {
+    cancel_.store(true, std::memory_order_release);
     if (thread_.joinable()) thread_.join();
   }
 
@@ -222,18 +243,28 @@ class ExtractionJob {
     // First pass sizes the job so the bar is honest; second pass copies.
     std::vector<std::pair<IsoExtractor::Entry, std::filesystem::path>> files;
     uint64_t total = 0;
-    std::function<void(uint32_t, uint32_t, const std::filesystem::path&)> gather =
-        [&](uint32_t sector, uint32_t size, const std::filesystem::path& dir) {
+    auto safe_name = [](const std::string& name) {
+      return !name.empty() && name != "." && name != ".." &&
+             name.find_first_of("/\\\0", 0, 3) == std::string::npos;
+    };
+    std::function<void(uint32_t, uint32_t, const std::filesystem::path&, int)> gather =
+        [&](uint32_t sector, uint32_t size, const std::filesystem::path& dir, int depth) {
+          if (depth > 32 || cancel_.load(std::memory_order_acquire)) return;
           for (const auto& e : iso.List(sector, size)) {
+            if (!safe_name(e.name)) continue;
             if (e.directory) {
-              gather(e.sector, e.size, dir / e.name);
+              gather(e.sector, e.size, dir / e.name, depth + 1);
             } else {
               files.emplace_back(e, dir / e.name);
               total += e.size;
             }
           }
         };
-    gather(iso.root_sector(), iso.root_size(), out_dir_);
+    gather(iso.root_sector(), iso.root_size(), out_dir_, 0);
+    if (cancel_.load(std::memory_order_acquire)) {
+      running_ = false;
+      return;
+    }
     total_ = total;
     if (files.empty()) {
       SetMessage("the disc image has no files");
@@ -242,10 +273,16 @@ class ExtractionJob {
     }
     std::error_code ec;
     for (const auto& [e, path] : files) {
+      if (cancel_.load(std::memory_order_acquire)) {
+        running_ = false;
+        return;
+      }
       std::filesystem::create_directories(path.parent_path(), ec);
       SetMessage("extracting " + e.name);
-      if (!iso.CopyFile(e, path, done_)) {
-        SetMessage("failed while writing " + path.filename().string());
+      if (!iso.CopyFile(e, path, done_, cancel_)) {
+        if (!cancel_.load(std::memory_order_acquire)) {
+          SetMessage("failed while writing " + PathToUtf8(path.filename()));
+        }
         running_ = false;
         return;
       }
@@ -258,6 +295,7 @@ class ExtractionJob {
   std::filesystem::path iso_;
   std::filesystem::path out_dir_;
   std::thread thread_;
+  std::atomic<bool> cancel_{false};
   std::atomic<bool> running_{false};
   std::atomic<bool> succeeded_{false};
   std::atomic<uint64_t> done_{0};
@@ -276,6 +314,7 @@ class InstallJob {
   // packages must be there in one form or the other; anything short is
   // refused rather than installed half, so `problem` says what is missing.
   struct Check {
+    std::filesystem::path source_dir;
     std::vector<std::pair<std::filesystem::path, std::string>> archives;
     std::filesystem::path dlc;
     std::filesystem::path packed;
@@ -294,6 +333,7 @@ class InstallJob {
   };
 
   ~InstallJob() {
+    cancel_.store(true, std::memory_order_release);
     if (thread_.joinable()) thread_.join();
   }
   void Start(std::filesystem::path source, std::filesystem::path stock_game,
@@ -336,6 +376,60 @@ class InstallJob {
   }
   const std::filesystem::path& mod_root() const { return mod_root_; }
 
+  // Unwraps a single-subdirectory wrapper folder (e.g. CFBR_v21/CFBR_v21/) when
+  // the selected folder has no .ast archives directly inside it.
+  static std::filesystem::path ResolveSourceDir(const std::filesystem::path& source,
+                                                const std::filesystem::path& stock_game) {
+    if (!Archives(source, stock_game).empty()) return source;
+    std::filesystem::path cur = source;
+    std::error_code ec;
+    for (int depth = 0; depth < 3; ++depth) {
+      std::vector<std::filesystem::path> subdirs;
+      for (const auto& entry : std::filesystem::directory_iterator(cur, ec)) {
+        if (entry.is_directory(ec)) subdirs.push_back(entry.path());
+      }
+      if (subdirs.size() != 1) break;
+      cur = subdirs.front();
+      if (!Archives(cur, stock_game).empty()) return cur;
+    }
+    return source;
+  }
+
+  // Unwraps redundant single-directory wrapper layers inside a dlc folder
+  // (e.g. DLC/, 454109B6/00000002/) until top-level STFS packages or
+  // alternatives folders are reached.
+  static std::filesystem::path ResolveDlcDir(const std::filesystem::path& dlc) {
+    std::filesystem::path cur = dlc;
+    std::error_code ec;
+    for (int depth = 0; depth < 4; ++depth) {
+      if (!Packages(cur).empty()) return cur;
+      std::vector<std::filesystem::path> subdirs;
+      for (const auto& entry : std::filesystem::directory_iterator(cur, ec)) {
+        if (entry.is_directory(ec)) subdirs.push_back(entry.path());
+      }
+      if (subdirs.size() != 1) break;
+      // Don't unwrap a single alternatives folder whose files are options to pick.
+      const std::string subname = Lower(PathToUtf8(subdirs.front().filename()));
+      const bool looks_like_wrapper =
+          subname == "dlc" || subname == "content" || subname == "0000000000000000" ||
+          subname == "454109b6" || subname == "00000002" ||
+          (Packages(subdirs.front()).empty() && !Alternatives(subdirs.front(), false).empty());
+      if (!looks_like_wrapper && !Packages(subdirs.front()).empty()) {
+        // Check if subdirs.front() itself has subdirectories (wrapper) vs flat options.
+        bool has_nested_dirs = false;
+        for (const auto& inner : std::filesystem::directory_iterator(subdirs.front(), ec)) {
+          if (inner.is_directory(ec)) {
+            has_nested_dirs = true;
+            break;
+          }
+        }
+        if (!has_nested_dirs) break;
+      }
+      cur = subdirs.front();
+    }
+    return cur;
+  }
+
   // The archives a folder offers, keyed by the disc file they replace.
   static std::vector<std::pair<std::filesystem::path, std::string>> Archives(
       const std::filesystem::path& source, const std::filesystem::path& stock_game) {
@@ -343,12 +437,13 @@ class InstallJob {
     std::error_code ec;
     for (const auto& entry : std::filesystem::directory_iterator(source, ec)) {
       if (!entry.is_regular_file(ec)) continue;
-      if (Lower(entry.path().extension().string()) != ".ast") continue;
+      if (Lower(PathToUtf8(entry.path().extension())) != ".ast") continue;
       // The disc's own spelling of the name wins, whatever case the download used.
-      const std::string stem = Lower(entry.path().stem().string());
+      const std::string stem = Lower(PathToUtf8(entry.path().stem()));
       for (const auto& disc : std::filesystem::directory_iterator(stock_game, ec)) {
-        if (Lower(disc.path().extension().string()) == ".ast" && Lower(disc.path().stem().string()) == stem) {
-          found.emplace_back(entry.path(), disc.path().filename().string());
+        if (Lower(PathToUtf8(disc.path().extension())) == ".ast" &&
+            Lower(PathToUtf8(disc.path().stem())) == stem) {
+          found.emplace_back(entry.path(), PathToUtf8(disc.path().filename()));
           break;
         }
       }
@@ -401,18 +496,19 @@ class InstallJob {
       return text;
     };
     const std::string name = field(0x411), description = field(0xD11);
-    if (description == name || description == file.filename().string()) return std::string();
+    if (description == name || description == PathToUtf8(file.filename())) return std::string();
     return description;
   }
 
   static Check Inspect(const std::filesystem::path& source, const std::filesystem::path& stock_game) {
     Check check;
-    check.archives = Archives(source, stock_game);
+    check.source_dir = ResolveSourceDir(source, stock_game);
+    check.archives = Archives(check.source_dir, stock_game);
     std::error_code ec;
     std::string missing;
     for (const auto& disc : std::filesystem::directory_iterator(stock_game, ec)) {
-      if (!disc.is_regular_file(ec) || Lower(disc.path().extension().string()) != ".ast") continue;
-      const std::string name = disc.path().filename().string();
+      if (!disc.is_regular_file(ec) || Lower(PathToUtf8(disc.path().extension())) != ".ast") continue;
+      const std::string name = PathToUtf8(disc.path().filename());
       bool offered = false;
       for (const auto& [from, disc_name] : check.archives) offered = offered || disc_name == name;
       if (!offered) missing += (missing.empty() ? "" : ", ") + Lower(name);
@@ -421,17 +517,46 @@ class InstallJob {
       check.problem = "Missing " + missing;
       return check;
     }
-    for (const auto& entry : std::filesystem::directory_iterator(source, ec)) {
-      if (entry.is_directory(ec) && Lower(entry.path().filename().string()) == "dlc") check.dlc = entry.path();
-      if (entry.is_regular_file(ec) && Lower(entry.path().extension().string()) == ".rar") check.packed = entry.path();
+    std::filesystem::path unsupported_packed;
+    for (const auto& entry : std::filesystem::directory_iterator(check.source_dir, ec)) {
+      if (entry.is_directory(ec)) {
+        const std::string dname = Lower(PathToUtf8(entry.path().filename()));
+        if (dname == "dlc" || dname == "454109b6" || dname == "00000002") {
+          if (check.dlc.empty() || dname == "dlc") check.dlc = entry.path();
+        }
+      }
+      if (entry.is_regular_file(ec)) {
+        const std::string ext = Lower(PathToUtf8(entry.path().extension()));
+        if (ext == ".rar") {
+          if (check.packed.empty() || Lower(PathToUtf8(entry.path().stem())) == "dlc") {
+            check.packed = entry.path();
+          }
+        } else if ((ext == ".zip" || ext == ".7z") && unsupported_packed.empty()) {
+          unsupported_packed = entry.path();
+        }
+      }
     }
     if (check.dlc.empty() && check.packed.empty()) {
-      check.problem = "No DLC.rar or dlc folder beside the archives";
+      if (!unsupported_packed.empty()) {
+        check.problem = "Extract " + PathToUtf8(unsupported_packed.filename()) +
+                        " into a dlc folder beside the archives (only DLC.rar is unpacked automatically)";
+      } else {
+        check.problem = "No DLC.rar or dlc folder beside the archives";
+      }
       return check;
     }
     if (!check.dlc.empty()) {
-      check.packages = Packages(check.dlc);
-      if (check.packages.empty()) check.problem = "The dlc folder has no content packages";
+      const std::filesystem::path resolved = ResolveDlcDir(check.dlc);
+      check.packages = Packages(resolved);
+      if (check.packages.empty()) {
+        if (!check.packed.empty()) {
+          check.dlc.clear();
+        } else {
+          check.problem = "The dlc folder has no content packages";
+        }
+      } else {
+        check.dlc = resolved;
+      }
     }
     return check;
   }
@@ -456,7 +581,7 @@ class InstallJob {
         for (const auto& package : top) chosen = chosen || package.filename() == option.filename();
       }
       if (!only_unchosen || !chosen) {
-        Choice choice{dir.filename().string(), options, {}};
+        Choice choice{PathToUtf8(dir.filename()), options, {}};
         for (const auto& option : options) choice.descriptions.push_back(Description(option));
         found.push_back(std::move(choice));
       }
@@ -479,6 +604,13 @@ class InstallJob {
   // else a symbolic link (the game reads through it), else a copy.
   static bool Place(const std::filesystem::path& from, const std::filesystem::path& to) {
     std::error_code ec;
+    if (std::filesystem::exists(to, ec) && std::filesystem::equivalent(from, to, ec)) {
+      return true;
+    }
+    ec.clear();
+    std::filesystem::permissions(to, std::filesystem::perms::owner_write,
+                                 std::filesystem::perm_options::add, ec);
+    ec.clear();
     std::filesystem::remove(to, ec);
     ec.clear();
     std::filesystem::create_hard_link(from, to, ec);
@@ -491,10 +623,40 @@ class InstallJob {
     return !ec;
   }
 
+  // If an unpacked DLC.rar placed its contents inside a redundant wrapper
+  // directory (e.g. DLC/ or 454109B6/00000002/), hoist them up into `dlc`.
+  static void NormalizeDlcLayout(const std::filesystem::path& dlc) {
+    const std::filesystem::path inner = ResolveDlcDir(dlc);
+    if (inner == dlc) return;
+    std::error_code ec;
+    std::vector<std::filesystem::path> items;
+    for (const auto& entry : std::filesystem::directory_iterator(inner, ec)) {
+      items.push_back(entry.path());
+    }
+    for (const auto& item : items) {
+      const std::filesystem::path dst = dlc / item.filename();
+      if (dst == item) continue;
+      std::filesystem::remove_all(dst, ec);
+      ec.clear();
+      std::filesystem::rename(item, dst, ec);
+    }
+    // Remove now-empty wrapper chain up to (but not including) `dlc`.
+    std::filesystem::path cur = inner;
+    while (cur != dlc && !cur.empty()) {
+      std::filesystem::path parent = cur.parent_path();
+      if (std::filesystem::is_empty(cur, ec)) {
+        std::filesystem::remove(cur, ec);
+      } else {
+        break;
+      }
+      cur = parent;
+    }
+  }
+
   // Unpacks the archive into the folder, counting bytes read. Every entry
   // is confined to the folder: a name that climbs out is refused.
   bool Unpack(const std::filesystem::path& packed, const std::filesystem::path& into) {
-    const std::string name = packed.filename().string();
+    const std::string name = PathToUtf8(packed.filename());
 #ifdef _WIN32
     FILE* file = _wfopen(packed.c_str(), L"rb");
 #else
@@ -505,8 +667,17 @@ class InstallJob {
       return false;
     }
     struct archive* a = archive_read_new();
+    if (!a) {
+      std::fclose(file);
+      SetMessage("could not initialise archive reader");
+      return false;
+    }
     archive_read_support_format_rar(a);
     archive_read_support_format_rar5(a);
+    auto archive_err = [&]() -> const char* {
+      const char* s = archive_error_string(a);
+      return s ? s : "unknown error";
+    };
     auto fail = [&](const std::string& why) {
       SetMessage(why);
       archive_read_free(a);
@@ -514,7 +685,7 @@ class InstallJob {
       return false;
     };
     if (archive_read_open_FILE(a, file) != ARCHIVE_OK) {
-      return fail(fmt::format("could not read {}: {}", name, archive_error_string(a)));
+      return fail(fmt::format("could not read {}: {}", name, archive_err()));
     }
     std::error_code ec;
     total_ = std::filesystem::file_size(packed, ec);
@@ -522,15 +693,19 @@ class InstallJob {
     struct archive_entry* entry = nullptr;
     int next;
     while ((next = archive_read_next_header(a, &entry)) == ARCHIVE_OK) {
+      if (cancel_.load(std::memory_order_acquire)) return fail("cancelled");
       const char* raw = archive_entry_pathname_utf8(entry);
       if (!raw) raw = archive_entry_pathname(entry);
-      const std::filesystem::path relative =
-          std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(raw ? raw : ""))).lexically_normal();
-      if (relative.empty() || relative.is_absolute() || relative.has_root_name() || *relative.begin() == "..") {
+      std::string normalized = raw ? raw : "";
+      std::replace(normalized.begin(), normalized.end(), '\\', '/');
+      const std::filesystem::path relative = PathFromUtf8(normalized).lexically_normal();
+      const auto kind = archive_entry_filetype(entry);
+      if (kind == AE_IFDIR && relative == ".") continue;
+      if (relative.empty() || relative == "." || relative.is_absolute() || relative.has_root_name() ||
+          relative.has_root_directory() || *relative.begin() == "..") {
         return fail(fmt::format("{} has an entry outside the folder: {}", name, raw ? raw : ""));
       }
       const std::filesystem::path target = into / relative;
-      const auto kind = archive_entry_filetype(entry);
       if (kind == AE_IFDIR) {
         std::filesystem::create_directories(target, ec);
         continue;
@@ -540,23 +715,26 @@ class InstallJob {
         continue;
       }
       std::filesystem::create_directories(target.parent_path(), ec);
-      SetMessage("unpacking " + relative.filename().string());
+      const std::string rel_name = PathToUtf8(relative.filename());
+      SetMessage("unpacking " + rel_name);
       std::ofstream out(target, std::ios::binary | std::ios::trunc);
-      if (!out) return fail("could not write " + relative.string());
+      if (!out) return fail("could not write " + PathToUtf8(relative));
       const void* block = nullptr;
       size_t size = 0;
       la_int64_t offset = 0;
       int read;
       while ((read = archive_read_data_block(a, &block, &size, &offset)) == ARCHIVE_OK) {
+        if (cancel_.load(std::memory_order_acquire)) return fail("cancelled");
         out.seekp(static_cast<std::streamoff>(offset));
         out.write(static_cast<const char*>(block), static_cast<std::streamsize>(size));
+        if (!out) return fail("could not write " + PathToUtf8(relative));
         done_ = static_cast<uint64_t>(archive_filter_bytes(a, -1));
       }
-      if (read != ARCHIVE_EOF) return fail(fmt::format("{}: {}", relative.filename().string(), archive_error_string(a)));
+      if (read != ARCHIVE_EOF) return fail(fmt::format("{}: {}", rel_name, archive_err()));
       out.close();
-      if (!out) return fail("could not write " + relative.string());
+      if (!out) return fail("could not write " + PathToUtf8(relative));
     }
-    if (next != ARCHIVE_EOF) return fail(fmt::format("{}: {}", name, archive_error_string(a)));
+    if (next != ARCHIVE_EOF) return fail(fmt::format("{}: {}", name, archive_err()));
     archive_read_free(a);
     std::fclose(file);
     return true;
@@ -574,18 +752,41 @@ class InstallJob {
     const std::filesystem::path game = mod_root_ / "game";
     const std::filesystem::path dlc = mod_root_ / "dlc";
     std::filesystem::create_directories(game, ec);
+    // Clear stale dlc files and installed marketplace packages before a fresh
+    // install/reinstall, never touching user profiles or saves (other XUIDs).
+    std::filesystem::remove_all(dlc, ec);
+    ec.clear();
     std::filesystem::create_directories(dlc, ec);
     std::filesystem::create_directories(mod_root_ / "userdata", ec);
+    {
+      const std::filesystem::path common_title =
+          mod_root_ / "userdata" / "0000000000000000" / fmt::format("{:08X}", kTitleId);
+      std::filesystem::remove_all(common_title / "00000002", ec);
+      ec.clear();
+      std::filesystem::remove_all(common_title / "Headers" / "00000002", ec);
+      ec.clear();
+    }
     // Packages still in their archive come out straight into the mod's dlc.
     const bool unpacked = check.dlc.empty();
-    if (unpacked && !Unpack(check.packed, dlc)) {
-      running_ = false;
-      return;
+    if (unpacked) {
+      if (!Unpack(check.packed, dlc)) {
+        running_ = false;
+        return;
+      }
+      NormalizeDlcLayout(dlc);
     }
-    // Count first so the bar is honest.
+    // Count first so the bar is honest. Place default.xex last in Finish() so
+    // an interrupted fresh install never leaves a broken mod card in ScanMods.
     std::vector<std::filesystem::path> stock_files;
+    stock_xex_.clear();
     for (const auto& entry : std::filesystem::recursive_directory_iterator(stock_game_, ec)) {
-      if (entry.is_regular_file(ec)) stock_files.push_back(entry.path());
+      if (!entry.is_regular_file(ec)) continue;
+      const std::filesystem::path rel = entry.path().lexically_relative(stock_game_);
+      if (Lower(PathToUtf8(rel)) == "default.xex") {
+        stock_xex_ = entry.path();
+        continue;
+      }
+      stock_files.push_back(entry.path());
     }
     // Everything under the player's dlc/ comes along, alternatives included;
     // the game sees only the packages at the top.
@@ -598,18 +799,26 @@ class InstallJob {
     total_ = stock_files.size() + archives_.size() + dlc_files.size();
     done_ = 0;
     for (const auto& file : stock_files) {
+      if (cancel_.load(std::memory_order_acquire)) {
+        running_ = false;
+        return;
+      }
       const std::filesystem::path relative = file.lexically_relative(stock_game_);
       const std::filesystem::path target = game / relative;
       std::filesystem::create_directories(target.parent_path(), ec);
-      SetMessage("linking " + relative.filename().string());
+      SetMessage("linking " + PathToUtf8(relative.filename()));
       if (!Place(file, target)) {
-        SetMessage("could not place " + relative.string());
+        SetMessage("could not place " + PathToUtf8(relative));
         running_ = false;
         return;
       }
       ++done_;
     }
     for (const auto& [from, disc_name] : archives_) {
+      if (cancel_.load(std::memory_order_acquire)) {
+        running_ = false;
+        return;
+      }
       SetMessage("installing " + disc_name);
       if (!Place(from, game / disc_name)) {
         SetMessage("could not install " + disc_name);
@@ -619,12 +828,16 @@ class InstallJob {
       ++done_;
     }
     for (const auto& file : dlc_files) {
+      if (cancel_.load(std::memory_order_acquire)) {
+        running_ = false;
+        return;
+      }
       const std::filesystem::path relative = file.lexically_relative(check.dlc);
       const std::filesystem::path target = dlc / relative;
       std::filesystem::create_directories(target.parent_path(), ec);
-      SetMessage("adding " + relative.filename().string());
+      SetMessage("adding " + PathToUtf8(relative.filename()));
       if (!Place(file, target)) {
-        SetMessage("could not add " + relative.string());
+        SetMessage("could not add " + PathToUtf8(relative));
         running_ = false;
         return;
       }
@@ -641,12 +854,12 @@ class InstallJob {
         std::error_code ec;
         if (!std::filesystem::exists(dlc / option.filename(), ec)) continue;
         std::filesystem::remove(dlc / option.filename(), ec);
-        RemoveInstalled(option.filename().string());
+        RemoveInstalled(PathToUtf8(option.filename()));
       }
     }
-    SetMessage("choosing " + chosen_.filename().string());
+    SetMessage("choosing " + PathToUtf8(chosen_.filename()));
     if (!Place(chosen_, dlc / chosen_.filename())) {
-      SetMessage("could not place " + chosen_.filename().string());
+      SetMessage("could not place " + PathToUtf8(chosen_.filename()));
       running_ = false;
       return;
     }
@@ -660,7 +873,7 @@ class InstallJob {
   // Offers the next alternatives folder, or reports the re-pick done.
   void NextChoice() {
     if (pending_.empty()) {
-      SetMessage(chosen_.empty() ? "nothing to pick" : "installed: " + chosen_.filename().string());
+      SetMessage(chosen_.empty() ? "nothing to pick" : "installed: " + PathToUtf8(chosen_.filename()));
       succeeded_ = true;
       running_ = false;
       return;
@@ -675,7 +888,7 @@ class InstallJob {
   }
 
   bool InstallOne(const std::filesystem::path& package) {
-    const std::string name = package.filename().string();
+    const std::string name = PathToUtf8(package.filename());
     SetMessage("installing content " + name);
     using rex::X_RESULT;
     const X_RESULT result =
@@ -721,8 +934,19 @@ class InstallJob {
     total_ = packages.size();
     done_ = 0;
     for (const auto& package : packages) {
+      if (cancel_.load(std::memory_order_acquire)) {
+        running_ = false;
+        return;
+      }
       if (!InstallOne(package)) return;
       ++done_;
+    }
+    if (!stock_xex_.empty()) {
+      if (!Place(stock_xex_, mod_root_ / "game" / stock_xex_.filename())) {
+        SetMessage("could not place default.xex");
+        running_ = false;
+        return;
+      }
     }
     SetMessage(fmt::format("installed: {} archives, {} content packages", archives_.size(), packages.size()));
     succeeded_ = true;
@@ -731,6 +955,7 @@ class InstallJob {
 
   std::filesystem::path source_;
   std::filesystem::path stock_game_;
+  std::filesystem::path stock_xex_;
   std::filesystem::path mod_root_;
   std::vector<std::pair<std::filesystem::path, std::string>> archives_;
   std::filesystem::path chosen_;
@@ -738,6 +963,7 @@ class InstallJob {
   bool repick_ = false;
   std::vector<Choice> pending_;
   std::thread thread_;
+  std::atomic<bool> cancel_{false};
   std::atomic<bool> running_{false};
   std::atomic<bool> waiting_{false};
   std::atomic<bool> succeeded_{false};
@@ -896,14 +1122,15 @@ class KeyArt {
   // Cuts the logo from the box art: dark and red pixels form the ink, and an
   // opening removes the keylines, strokes and shadows around the letters.
   static Decoded CutLogo(const Decoded& cover) {
-    const auto fx = [&](float f) { return static_cast<int>(cover.width * f + 0.5f); };
-    const auto fy = [&](float f) { return static_cast<int>(cover.height * f + 0.5f); };
+    const auto fx = [&](float f) { return std::clamp(static_cast<int>(cover.width * f + 0.5f), 0, cover.width); };
+    const auto fy = [&](float f) { return std::clamp(static_cast<int>(cover.height * f + 0.5f), 0, cover.height); };
     const int x0 = fx(0.0571f), x1 = fx(0.6714f), y0 = fy(0.4781f), y1 = fy(0.6906f);
     const int line1_bottom = fy(0.5969f);
     const int line1_left = fx(0.2167f), line1_right = fx(0.5095f);
     Decoded logo;
     logo.width = x1 - x0;
     logo.height = y1 - y0;
+    if (logo.width <= 0 || logo.height <= 0 || cover.rgba.empty()) return logo;
     const int w = logo.width, h = logo.height;
     const auto pixel = [&](int x, int y) { return &cover.rgba[(static_cast<size_t>(y) * cover.width + x) * 4]; };
 
@@ -964,6 +1191,7 @@ class KeyArt {
 
   static Image Upload(rex::ui::ImmediateDrawer* drawer, const Decoded& d) {
     Image image;
+    if (d.width <= 0 || d.height <= 0 || d.rgba.empty()) return image;
     image.texture = drawer->CreateTexture(static_cast<uint32_t>(d.width),
                                           static_cast<uint32_t>(d.height),
                                           rex::ui::ImmediateTextureFilter::kLinear, false,
@@ -1031,8 +1259,14 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
         window_(window),
         defaults_(std::move(defaults)),
         resume_(std::move(resume)) {
-    std::snprintf(game_dir_, sizeof(game_dir_), "%s", defaults_.game_data_root.string().c_str());
+    game_dir_ = PathToUtf8(defaults_.game_data_root);
     scale_index_ = std::clamp(rex::cvar::Query<int32_t>("draw_resolution_scale_x"), 1, kScaleCount) - 1;
+    {
+      const std::string fx = rex::cvar::Query<std::string>("present_effect");
+      if (fx == "cas") sharpen_index_ = 1;
+      else if (fx == "fsr") sharpen_index_ = 2;
+      else sharpen_index_ = 0;
+    }
     fullscreen_ = GameFullscreen();
     mod_prompted_ = rex::cvar::Query<bool>("launcher_mod_prompted");
     if (rex::cvar::Query<std::string>("launcher_page") == "controls") controls_page_ = true;
@@ -1083,12 +1317,15 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
     }
     if (modal_.open) {
       const int count = static_cast<int>(modal_.blocks.size());
-      if (nav_.right) modal_.focus = (modal_.focus + 1) % count;
-      if (nav_.left) modal_.focus = (modal_.focus + count - 1) % count;
+      if (count > 0) {
+        if (nav_.right) modal_.focus = (modal_.focus + 1) % count;
+        if (nav_.left) modal_.focus = (modal_.focus + count - 1) % count;
+      }
       if (nav_.accept) {
         ActivateModal(modal_.focus);
       } else if (nav_.back && !modal_.required) {
         modal_ = Modal{};
+        if (install_ && install_->repick()) install_.reset();
       }
       nav_ = Nav{};
     }
@@ -1100,6 +1337,7 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
     }
 
     const ImVec2 size = io.DisplaySize;
+    if (size.x < 1.0f || size.y < 1.0f) return;
     // The body size follows the window in both dimensions; the tier is the
     // nearest bake at or above it, so glyphs are only ever drawn smaller.
     const float wanted = std::clamp(std::min(size.y / 45.0f, size.x / 80.0f), 10.0f, Fonts::kBody[Fonts::kTiers - 1]);
@@ -1122,7 +1360,7 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
     type.scale = fonts ? g_fonts.dpi_scale : 1.0f;
 
     const bool busy = (extraction_ && extraction_->running()) || (install_ && install_->running()) || modal_.open;
-    const bool game_ok = IsGameDir(game_dir_);
+    const bool game_ok = IsGameDir(PathFromUtf8(game_dir_));
     // Right after the game files arrive, the mod is offered once.
     const bool mod_step = game_ok && mods_.empty() && !mod_prompted_;
     if (!game_ok || mod_step) {
@@ -1198,7 +1436,6 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
         // result of an action. Nothing is shown otherwise.
         std::string status;
         ImU32 status_col = kGrey;
-        bool path_like = false;
         if (install_) {
           status = install_->message();
           status_col = install_->running() ? kGold : install_->succeeded() ? kGreen : kAccentBright;
@@ -1214,14 +1451,10 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
         ImVec2 st = type.light->CalcTextSizeA(ss, FLT_MAX, 0.0f, status.c_str());
         if (st.x > avail && status.size() > 8) {
           while (st.x > avail && status.size() > 4) {
-            if (path_like) {
-              status.erase(0, 1);
-            } else {
-              status.pop_back();
-            }
+            status.pop_back();
             st = type.light->CalcTextSizeA(ss, FLT_MAX, 0.0f, (status + "...").c_str());
           }
-          status = path_like ? "..." + status : status + "...";
+          status += "...";
         }
         if (!status.empty()) {
           dl->AddText(type.light, ss, ImVec2(size.x - margin - st.x, y - st.y * 0.5f), status_col, status.c_str());
@@ -1260,9 +1493,10 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
     float Snap(float v) const { return std::round(v * scale) / scale; }
   };
 
-  enum Tile { kTileMod, kTileScale, kTileFullscreen, kTileControls, kTileCount };
+  enum Tile { kTileMod, kTileScale, kTileSharpen, kTileFullscreen, kTileControls, kTileCount };
   // The render scale ceiling is the SDK's, seven per axis.
   static constexpr int kScaleCount = 7;
+  static constexpr int kSharpenCount = 3;
 
   // The title's palette: near-black tiles and strips, white type, gold for
   // the value being changed, red-orange for the one thing to press.
@@ -1306,6 +1540,9 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
       }
       case kTileScale:
         scale_index_ = (scale_index_ + direction + kScaleCount) % kScaleCount;
+        break;
+      case kTileSharpen:
+        sharpen_index_ = (sharpen_index_ + direction + kSharpenCount) % kSharpenCount;
         break;
       case kTileFullscreen:
         fullscreen_ = !fullscreen_;
@@ -1364,7 +1601,8 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
     ImGui::SetNextItemAllowOverlap();
     const bool tile_pressed = ImGui::InvisibleButton(id, ImVec2(tmax.x - tmin.x, tmax.y - tmin.y));
     const bool hot = ImGui::IsItemHovered();
-    if (hot) focus_ = tile;
+    const ImVec2 mouse_delta = ImGui::GetIO().MouseDelta;
+    if (hot && (mouse_delta.x != 0.0f || mouse_delta.y != 0.0f)) focus_ = tile;
     if (tile == kTileControls && tile_pressed && !busy) OpenControls();
     const bool focused = focus_ == tile;
 
@@ -1387,7 +1625,7 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
     const ImU32 sub = focused ? kGrey : kPenGrey;
 
     // The page card carries its one word as the value and no name.
-    static const char* kNames[kTileCount] = {"VERSION", "SCALE", "FULLSCREEN", ""};
+    static const char* kNames[kTileCount] = {"VERSION", "SCALE", "SHARPEN", "FULLSCREEN", ""};
     const float label_size = 1.3f * fs;
     if (kNames[tile][0]) {
       AddTextTracked(dl, type.label, label_size, ImVec2(cmin.x + 0.8f * fs, cmax.y - 1.0f * fs - label_size), ink,
@@ -1422,6 +1660,13 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
         big = kScaleBig[scale_index_];
         small_line = kScaleSmall[scale_index_];
         break;
+      case kTileSharpen: {
+        static const char* kSharpenBig[kSharpenCount] = {"OFF", "CAS", "FSR"};
+        static const char* kSharpenSmall[kSharpenCount] = {"Bilinear", "FidelityFX", "Super Res"};
+        big = kSharpenBig[sharpen_index_];
+        small_line = kSharpenSmall[sharpen_index_];
+        break;
+      }
       case kTileFullscreen:
         big = fullscreen_ ? "ON" : "OFF";
         break;
@@ -1445,7 +1690,7 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
       // is nothing installed yet. Every one of them names what it does.
       const bool installed = mod_index_ > 0 && mods_[mod_index_ - 1].dlc;
       const bool has_pack = installed && !mods_[mod_index_ - 1].pack.empty();
-      const bool offer_install = mods_.empty() || mod_index_ > 0;
+      const bool offer_install = true;
       const float pad = 0.8f * fs;
       const float bw = cmax.x - cmin.x - 2.0f * pad;
       const float bh = 1.5f * fs;
@@ -1551,7 +1796,8 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
     const float content = size.x - 2.0f * margin;
     const float play_w = 0.22f * content;
     const float gap = 0.9f * fs;
-    const float card_w = std::min(12.5f * fs, (content - play_w - 1.6f * fs - 3.0f * gap) / 4.0f);
+    const float card_w =
+        std::min(12.5f * fs, (content - play_w - 1.6f * fs - float(kTileCount - 1) * gap) / float(kTileCount));
     const float card_h = 13.7f * fs;
     const float row_y = type.Snap(kCutUnits * fs + 2.4f * fs);
     // The focused card is drawn last so its growth covers its neighbours.
@@ -1678,6 +1924,11 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
     const float fs = type.fs;
     const float bar_h = 3.0f * fs;
 
+    // A gamepad B press cancels capture (Escape is already handled in OnKeyDown).
+    if (capturing_ >= 0 && nav_.back) {
+      capturing_ = -1;
+      capture_ended_frame_ = ImGui::GetFrameCount();
+    }
     // The key that ended a capture must not also act on the page.
     const bool keys = capturing_ < 0 && ImGui::GetFrameCount() > capture_ended_frame_ + 1;
     if (keys) {
@@ -1748,8 +1999,11 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
       std::snprintf(id, sizeof(id), "##bind%d", i);
       ImGui::SetCursorScreenPos(ImVec2(x0, y - row_h * 0.5f));
       const bool pressed = ImGui::InvisibleButton(id, ImVec2(col_w, row_h));
-      if (ImGui::IsItemHovered() && capturing_ < 0) controls_focus_ = i;
-      if (pressed && capturing_ < 0) capturing_ = i;
+      const ImVec2 mouse_delta = ImGui::GetIO().MouseDelta;
+      if (ImGui::IsItemHovered() && capturing_ < 0 && (mouse_delta.x != 0.0f || mouse_delta.y != 0.0f)) {
+        controls_focus_ = i;
+      }
+      if (pressed && capturing_ < 0) controls_focus_ = i, capturing_ = i;
       const bool focused = controls_focus_ == i;
       const bool capturing = capturing_ == i;
       if (focused) {
@@ -2020,7 +2274,6 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
     const float block_h = 4.0f * fs;
     const float ap = 1.9f * fs;
     ImFont* action_font = type.value;
-    const float mp = fs * Fonts::kLightRatio;
     uint64_t done = 0, total = 0;
     std::string running_text;
     if (mod_step && install_ && install_->running()) {
@@ -2096,8 +2349,8 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
     std::string status;
     if (!status_.empty()) {
       status = status_;
-    } else if (!mod_step && game_dir_[0] != '\0') {
-      status = std::string("no default.xex in ") + game_dir_;
+    } else if (!mod_step && !game_dir_.empty()) {
+      status = "no default.xex in " + game_dir_;
     }
     if (!status.empty()) {
       y = DrawParagraph(dl, type.prose, pp, pp * 1.45f, margin, y, column, kAccent, status.c_str()) + 0.4f * fs;
@@ -2197,8 +2450,8 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
         break;
       }
     }
-    if (source.empty() && IsGameDir(game_dir_)) {
-      const std::filesystem::path candidate = std::filesystem::path(game_dir_) / "nxeart";
+    if (source.empty() && IsGameDir(PathFromUtf8(game_dir_))) {
+      const std::filesystem::path candidate = PathFromUtf8(game_dir_) / "nxeart";
       if (std::filesystem::is_regular_file(candidate, ec)) source = candidate;
     }
     if (source == art_source_) return;
@@ -2246,7 +2499,7 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
       for (const auto& entry : std::filesystem::directory_iterator(root, ec)) {
         if (entry.is_directory(ec) && IsGameDir(entry.path() / "game")) {
           const bool dlc = !InstallJob::Packages(entry.path() / "dlc").empty();
-          mods_.push_back({entry.path().filename().string(), entry.path(), dlc,
+          mods_.push_back({PathToUtf8(entry.path().filename()), entry.path(), dlc,
                            dlc ? ChosenPack(entry.path() / "dlc") : std::string()});
         }
       }
@@ -2281,36 +2534,42 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
   static void SDLCALL OnGameFileChosen(void* userdata, const char* const* filelist, int) {
     auto* self = static_cast<LauncherDialog*>(userdata);
     if (DialogFailed(self, filelist) || !filelist[0]) return;
-    const std::filesystem::path path = filelist[0];
-    std::string name = path.filename().string();
+    const std::filesystem::path path = PathFromUtf8(filelist[0]);
+    std::string name = PathToUtf8(path.filename());
     std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return char(std::tolower(c)); });
     std::lock_guard<std::mutex> lock(self->pending_mutex_);
     if (name == "default.xex") {
-      self->pending_folder_ = path.parent_path().string();
+      self->pending_folder_ = PathToUtf8(path.parent_path());
     } else if (name.size() > 4 && name.compare(name.size() - 4, 4, ".iso") == 0) {
-      self->pending_iso_ = path.string();
+      self->pending_iso_ = PathToUtf8(path);
     } else {
       self->pending_status_ = "pick the disc image, or default.xex inside the extracted folder";
     }
   }
   void OnFileDrop(rex::ui::FileDropEvent& e) override {
     const std::filesystem::path path = e.filename();
-    std::string ext = path.extension().string();
+    std::string name = PathToUtf8(path.filename());
+    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    std::string ext = PathToUtf8(path.extension());
     std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
     std::error_code ec;
     std::lock_guard<std::mutex> lock(pending_mutex_);
     if (std::filesystem::is_directory(path, ec)) {
+      const std::filesystem::path game_path = PathFromUtf8(game_dir_);
       if (IsGameDir(path)) {
-        pending_folder_ = path.string();
-      } else if (IsGameDir(game_dir_) && !InstallJob::Archives(path, game_dir_).empty()) {
-        pending_mod_folder_ = path.string();
+        pending_folder_ = PathToUtf8(path);
+      } else if (IsGameDir(game_path) &&
+                 !InstallJob::Archives(InstallJob::ResolveSourceDir(path, game_path), game_path).empty()) {
+        pending_mod_folder_ = PathToUtf8(path);
       } else {
-        pending_status_ = "no default.xex or CFB Revamped archives in " + path.string();
+        pending_status_ = "no default.xex or CFB Revamped archives in " + PathToUtf8(path);
       }
+    } else if (name == "default.xex") {
+      pending_folder_ = PathToUtf8(path.parent_path());
     } else if (ext == ".iso") {
-      pending_iso_ = path.string();
+      pending_iso_ = PathToUtf8(path);
     } else {
-      pending_status_ = "drop a disc ISO or an extracted game folder";
+      pending_status_ = "drop a disc ISO, default.xex, or an extracted game folder";
     }
   }
 
@@ -2322,7 +2581,7 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
   void BrowseFolder() {
     REXLOG_INFO("[launcher] folder dialog requested");
     SDL_ShowOpenFolderDialog(&LauncherDialog::OnFolderChosen, this, ParentWindow(),
-                             game_dir_[0] ? game_dir_ : nullptr, false);
+                             game_dir_.empty() ? nullptr : game_dir_.c_str(), false);
   }
   void BrowseModFolder() {
     REXLOG_INFO("[launcher] mod folder dialog requested");
@@ -2346,15 +2605,15 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
     if (!mod_folder.empty()) StartInstall(mod_folder);
     PollInstall();
     if (!folder.empty()) {
-      std::snprintf(game_dir_, sizeof(game_dir_), "%s", folder.c_str());
+      game_dir_ = std::move(folder);
       status_.clear();
-      if (IsGameDir(game_dir_)) SaveChoices();
+      if (IsGameDir(PathFromUtf8(game_dir_))) SaveChoices();
     }
     if (!iso.empty()) StartExtraction(iso);
     if (extraction_ && !extraction_->running() && !extraction_consumed_) {
       extraction_consumed_ = true;
       if (extraction_->succeeded()) {
-        std::snprintf(game_dir_, sizeof(game_dir_), "%s", extraction_->out_dir().string().c_str());
+        game_dir_ = PathToUtf8(extraction_->out_dir());
         status_.clear();
         SaveChoices();
         extraction_.reset();
@@ -2412,14 +2671,15 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
   // and further back while what is left is a stub: "OREGON #1", not "#1".
   static std::vector<std::string> OptionLabels(const std::vector<std::filesystem::path>& options) {
     std::vector<std::string> names;
-    for (const auto& option : options) names.push_back(option.filename().string());
+    for (const auto& option : options) names.push_back(PathToUtf8(option.filename()));
     size_t shared = names.empty() ? 0 : names.front().size();
     for (const auto& name : names) {
       size_t i = 0;
       while (i < shared && i < name.size() && name[i] == names.front()[i]) ++i;
       shared = i;
     }
-    while (shared > 0 && (names.front()[shared - 1] != ' ' || names.front().size() - shared < 6)) --shared;
+    auto is_sep = [](char c) { return c == ' ' || c == '_' || c == '-'; };
+    while (shared > 0 && (!is_sep(names.front()[shared - 1]) || names.front().size() - shared < 6)) --shared;
     std::vector<std::string> labels;
     for (const auto& name : names) labels.push_back(Upper(name.substr(shared)));
     return labels;
@@ -2461,10 +2721,15 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
     }
     // What the packages say about themselves, when they say anything; the
     // pick can be changed through CHANGE PACK, unless that is what opened this.
+    const bool is_repick = install_ && install_->repick();
     std::string body = fmt::format("The download offers {} versions here and the game takes one.", choice.options.size());
     if (!described.empty()) body += "\n" + described;
-    if (!install_ || !install_->repick()) body += "\nPress CHANGE PACK later to pick another.";
-    OpenModal(Upper(choice.folder), body, std::move(blocks), true);
+    if (!is_repick) {
+      body += "\nPress CHANGE PACK later to pick another.";
+    } else {
+      blocks.push_back({"CANCEL", [this] { install_.reset(); }});
+    }
+    OpenModal(Upper(choice.folder), body, std::move(blocks), !is_repick);
   }
 
   // The offer is made once; afterwards the VERSION tile carries INSTALL MOD.
@@ -2475,28 +2740,30 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
   }
 
   void StartInstall(const std::string& folder) {
-    if (!IsGameDir(game_dir_)) {
+    if (install_ && (install_->running() || install_->waiting())) return;
+    const std::filesystem::path game_path = PathFromUtf8(game_dir_);
+    if (!IsGameDir(game_path)) {
       status_ = "add the game files first";
       return;
     }
-    const std::filesystem::path source = folder;
-    const InstallJob::Check check = InstallJob::Inspect(source, game_dir_);
+    const std::filesystem::path source = PathFromUtf8(folder);
+    const InstallJob::Check check = InstallJob::Inspect(source, game_path);
     if (!check.complete()) {
       REXLOG_WARN("[launcher] mod folder '{}' refused: {}", folder, check.problem);
       OpenModal("FOLDER NOT COMPLETE", check.problem + ".\n" + kFolderRule, {{"OK", {}}});
       return;
     }
     // Named after the folder the files came from, unless it is the known set.
-    std::string name = source.filename().string();
-    if (name.empty()) name = source.parent_path().filename().string();
+    std::string name = PathToUtf8(source.filename());
+    if (name.empty()) name = PathToUtf8(source.parent_path().filename());
     if (check.archives.size() >= 6) name = "CFB Revamped";
-    const std::filesystem::path root = mods_root() / name;
+    const std::filesystem::path root = mods_root() / PathFromUtf8(name);
     std::error_code ec;
     std::filesystem::create_directories(mods_root(), ec);
     install_ = std::make_unique<InstallJob>();
     install_consumed_ = false;
-    install_->Start(source, game_dir_, root);
-    REXLOG_INFO("[launcher] installing mod '{}' from '{}' into '{}'", name, folder, root.string());
+    install_->Start(source, game_path, root);
+    REXLOG_INFO("[launcher] installing mod '{}' from '{}' into '{}'", name, folder, PathToUtf8(root));
   }
 
   void StartExtraction(const std::string& iso) {
@@ -2505,18 +2772,31 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
     extraction_consumed_ = false;
     status_.clear();
     const std::filesystem::path out = defaults_.user_data_root / "game";
-    REXLOG_INFO("[launcher] extracting '{}' to '{}'", iso, out.string());
-    extraction_->Start(iso, out);
+    REXLOG_INFO("[launcher] extracting '{}' to '{}'", iso, PathToUtf8(out));
+    extraction_->Start(PathFromUtf8(iso), out);
   }
 
 
   // The game folder and display choices, saved in the app's config. A mod's
   // own roots are not saved, so a stock start cannot pick them up.
   void SaveChoices() {
-    rex::cvar::SetFlagByName("game_data_root", std::string(game_dir_));
+    rex::cvar::SetFlagByName("game_data_root", game_dir_);
     const std::string scale = std::to_string(scale_index_ + 1);
     rex::cvar::SetFlagByName("draw_resolution_scale_x", scale);
     rex::cvar::SetFlagByName("draw_resolution_scale_y", scale);
+    if (scale_index_ > 0) {
+      if (rex::cvar::GetFlagSource("readback_resolve_half_pixel_offset") == rex::cvar::Source::kDefault) {
+        rex::cvar::SetFlagByName("readback_resolve_half_pixel_offset", "true");
+      }
+      if (rex::cvar::GetFlagSource("texture_cache_memory_limit_soft") == rex::cvar::Source::kDefault) {
+        rex::cvar::SetFlagByName("texture_cache_memory_limit_soft", "1024");
+      }
+      if (rex::cvar::GetFlagSource("texture_cache_memory_limit_hard") == rex::cvar::Source::kDefault) {
+        rex::cvar::SetFlagByName("texture_cache_memory_limit_hard", "2048");
+      }
+    }
+    static const char* kSharpenCvar[kSharpenCount] = {"bilinear", "cas", "fsr"};
+    rex::cvar::SetFlagByName("present_effect", kSharpenCvar[sharpen_index_]);
     rex::cvar::SetFlagByName("fullscreen", fullscreen_ ? "true" : "false");
     rex::cvar::SetFlagByName("launcher_version", mod_index_ > 0 ? mods_[mod_index_ - 1].name : "");
     // The diagnostics belong to one run. Saved, they would hand a folder to
@@ -2530,7 +2810,7 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
   }
 
   void Play() {
-    if (!IsGameDir(game_dir_) || launching_) return;
+    if (!IsGameDir(PathFromUtf8(game_dir_)) || launching_) return;
     if (mod_index_ > 0 && !mods_[mod_index_ - 1].dlc) {
       OpenModal("NO DLC INSTALLED",
                 mods_[mod_index_ - 1].name + " is missing its content packages.\n" + kFolderRule +
@@ -2804,6 +3084,9 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
         SDL_CloseGamepad(pad_.gamepad);
         pad_.gamepad = nullptr;
         pad_.name.clear();
+        std::fill(std::begin(pad_.held), std::end(pad_.held), false);
+        pad_.stick_x = 0;
+        pad_.stick_y = 0;
         REXLOG_INFO("[launcher] gamepad removed");
       }
       if (!pad_.gamepad) {
@@ -2814,6 +3097,9 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
           if (pad_.gamepad) {
             const char* name = SDL_GetGamepadName(pad_.gamepad);
             pad_.name = name ? name : "";
+            std::fill(std::begin(pad_.held), std::end(pad_.held), false);
+            pad_.stick_x = 0;
+            pad_.stick_y = 0;
             REXLOG_INFO("[launcher] gamepad '{}' drives the launcher", pad_.name);
           }
         }
@@ -2830,11 +3116,17 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
           edge[i] = now && !pad_.held[i];
           pad_.held[i] = now;
         }
-        // The left stick steps once per push past the threshold.
+        // The left stick steps once per push with hysteresis (engage 18000,
+        // release 10000) so sticks hovering near the deadzone never double-step.
         const int16_t ax = SDL_GetGamepadAxis(pad_.gamepad, SDL_GAMEPAD_AXIS_LEFTX);
         const int16_t ay = SDL_GetGamepadAxis(pad_.gamepad, SDL_GAMEPAD_AXIS_LEFTY);
-        const int dx = ax > 18000 ? 1 : ax < -18000 ? -1 : 0;
-        const int dy = ay > 18000 ? 1 : ay < -18000 ? -1 : 0;
+        auto step_axis = [](int16_t v, int prev) -> int {
+          if (prev > 0) return v > 10000 ? 1 : (v < -18000 ? -1 : 0);
+          if (prev < 0) return v < -10000 ? -1 : (v > 18000 ? 1 : 0);
+          return v > 18000 ? 1 : (v < -18000 ? -1 : 0);
+        };
+        const int dx = step_axis(ax, pad_.stick_x);
+        const int dy = step_axis(ay, pad_.stick_y);
         nav.up = nav.up || edge[0] || (dy < 0 && pad_.stick_y >= 0);
         nav.down = nav.down || edge[1] || (dy > 0 && pad_.stick_y <= 0);
         nav.left = nav.left || edge[2] || (dx < 0 && pad_.stick_x >= 0);
@@ -2866,9 +3158,14 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
   const char* ResetCap() const { return pad_.gamepad ? "X" : "BACKSPACE"; }
 
   void LaunchNow() {
+    const std::filesystem::path game_dir = PathFromUtf8(game_dir_);
+    if (!IsGameDir(game_dir)) {
+      launching_ = false;
+      launch_frames_ = 0;
+      status_ = "default.xex is missing from the game folder";
+      return;
+    }
     ReleasePad();
-    const std::filesystem::path game_dir = game_dir_;
-    if (!IsGameDir(game_dir)) return;
     rex::PathConfig paths = defaults_;
     paths.game_data_root = game_dir;
     SaveChoices();
@@ -2881,13 +3178,13 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
       std::error_code ec;
       std::filesystem::create_directories(paths.user_data_root, ec);
       if (std::filesystem::is_directory(mod.root / "dlc", ec)) {
-        rex::cvar::SetFlagByName("install_content", (mod.root / "dlc").string());
+        rex::cvar::SetFlagByName("install_content", PathToUtf8(mod.root / "dlc"));
       }
       if (!mod.dlc) REXLOG_WARN("[launcher] mod '{}' has no content packages", mod.name);
       REXLOG_INFO("[launcher] mod '{}' selected", mod.name);
     }
-    REXLOG_INFO("[launcher] play: game '{}' user data '{}' scale {}x", paths.game_data_root.string(),
-                paths.user_data_root.string(), scale);
+    REXLOG_INFO("[launcher] play: game '{}' user data '{}' scale {}x", PathToUtf8(paths.game_data_root),
+                PathToUtf8(paths.user_data_root), scale);
     auto resume = std::move(resume_);
     rex::ui::Window* window = window_;
     const bool fullscreen = fullscreen_;
@@ -2898,13 +3195,6 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
     if (window) window->SetFullscreen(fullscreen);
   }
 
-  static constexpr const char* kExecutableName =
-#if defined(_WIN32)
-      "ncaafootball14.exe";
-#else
-      "ncaafootball14";
-#endif
-
   rex::ui::ImmediateDrawer* immediate_drawer_ = nullptr;
   rex::ui::WindowedAppContext& app_context_;
   rex::ui::Window* window_ = nullptr;
@@ -2914,7 +3204,7 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
   std::string art_checked_dir_;
   bool art_checked_ = false;
   std::function<void(rex::PathConfig)> resume_;
-  char game_dir_[1024] = {};
+  std::string game_dir_;
   std::vector<Mod> mods_;
   int mod_index_ = 0;
   int scale_index_ = 0;
@@ -2941,6 +3231,7 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
   std::unique_ptr<InstallJob> install_;
   bool install_consumed_ = false;
   std::string pending_mod_folder_;
+  int sharpen_index_ = 1;
   bool fullscreen_ = true;
   bool launching_ = false;
   int launch_frames_ = 0;
@@ -2971,7 +3262,7 @@ inline bool ShouldShow() {
   if (rex::cvar::GetFlagSource("game_data_root") != rex::cvar::Source::kCommandLine) return true;
   // A shortcut pins a version on the command line; if its files are gone,
   // show the launcher with the problem rather than failing to start.
-  return !LauncherDialog::IsGameDir(rex::cvar::Query<std::string>("game_data_root"));
+  return !LauncherDialog::IsGameDir(PathFromUtf8(rex::cvar::Query<std::string>("game_data_root")));
 }
 
 }  // namespace ncaa14::launcher

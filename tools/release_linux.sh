@@ -41,7 +41,8 @@ docker run --rm -e JOBS="$JOBS" -e MARCH="$MARCH" \
     cmake --build /work/app --target ncaafootball14 --parallel "$JOBS"
     curl -sSL -o /work/appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
     chmod +x /work/appimagetool
-    cp -r /src/app/tools /src/app/packaging /work/pkg-src 2>/dev/null || { mkdir -p /work/pkg-src; cp -r /src/app/tools /src/app/packaging /work/pkg-src/; }
+    mkdir -p /work/pkg-src
+    cp -r /src/app/tools /src/app/packaging /work/pkg-src/
     EXTRA_LIBS="/usr/lib/x86_64-linux-gnu/libstdc++.so.6 /usr/lib/x86_64-linux-gnu/libgcc_s.so.1" \
       LICENSE_FILE="$([ -f /src/app/LICENSE ] && echo /src/app/LICENSE || echo /work/sdk-src/LICENSE)" \
       APPIMAGETOOL="/work/appimagetool --appimage-extract-and-run" /work/pkg-src/tools/package_linux.sh /work/app /work/sdk-install/lib /out

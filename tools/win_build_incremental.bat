@@ -12,7 +12,7 @@ echo [%date% %time%] app build
 cmake --build out\build\win-amd64-release --config Release --parallel 16 || goto :fail
 copy /y "%SDKINST%\bin\rexgpu-xenos.dll" out\build\win-amd64-release\ || goto :fail
 copy /y "%SDKINST%\bin\rexruntime.dll" out\build\win-amd64-release\ || goto :fail
-copy /y "%SDKINST%\bin\TracyClient.dll" out\build\win-amd64-release\ >nul
+if exist "%SDKINST%\bin\TracyClient.dll" copy /y "%SDKINST%\bin\TracyClient.dll" out\build\win-amd64-release\ >nul
 echo [%date% %time%] BUILD-OK
 exit /b 0
 :fail

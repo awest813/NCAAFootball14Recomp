@@ -5,12 +5,16 @@ set -euo pipefail
 BUILD="${1:?build dir}"; SDKLIB="${2:?sdk lib dir}"; OUT="${3:-$PWD}"
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 TOOL="${APPIMAGETOOL:-appimagetool}"
-APPDIR="$(mktemp -d)/AppDir"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+APPDIR="$WORK/AppDir"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/256x256/apps"
 cp "$BUILD/ncaafootball14" "$APPDIR/usr/bin/"
 # The executable finds these beside itself ($ORIGIN); the GPU plugin is
 # loaded from the executable's directory by name.
-for lib in librexruntime.so librexgpu-xenos.so libTracyClient.so; do [ -f "$SDKLIB/$lib" ] && cp "$SDKLIB/$lib" "$APPDIR/usr/bin/"; done
+for lib in librexruntime.so librexgpu-xenos.so libTracyClient.so; do
+  if [ -f "$SDKLIB/$lib" ]; then cp "$SDKLIB/$lib" "$APPDIR/usr/bin/"; fi
+done
 # A newer C++ runtime than the target may have, when the build names one.
 for lib in ${EXTRA_LIBS:-}; do cp -L "$lib" "$APPDIR/usr/bin/"; done
 strip --strip-unneeded "$APPDIR/usr/bin/"*.so* "$APPDIR/usr/bin/ncaafootball14" 2>/dev/null || true
@@ -28,5 +32,7 @@ ln -sf usr/bin/ncaafootball14 "$APPDIR/AppRun"
 mkdir -p "$OUT"
 RUNTIME_ARG=(); [ -n "${APPIMAGE_RUNTIME:-}" ] && RUNTIME_ARG=(--runtime-file "$APPIMAGE_RUNTIME")
 ARCH=x86_64 $TOOL "${RUNTIME_ARG[@]}" "$APPDIR" "$OUT/NCAAFootball14-x86_64.AppImage"
-rm -rf "$(dirname "$APPDIR")"
+if command -v sha256sum >/dev/null 2>&1; then
+  (cd "$OUT" && sha256sum "NCAAFootball14-x86_64.AppImage" > "NCAAFootball14-x86_64.AppImage.sha256")
+fi
 ls -la "$OUT/NCAAFootball14-x86_64.AppImage"

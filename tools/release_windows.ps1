@@ -37,11 +37,18 @@ $crt = $imports | Where-Object { $_ -match '^(msvcp|vcruntime|concrt)' }
 $ours = $Modules | ForEach-Object { $_.ToLower() }
 $unexpected = $imports | Where-Object {
     $_ -notin $ours -and $_ -notmatch '^(msvcp|vcruntime|concrt)' -and
-    $_ -notmatch '^(api-ms-win-|ext-ms-|kernel32|user32|gdi32|advapi32|shell32|ole32|oleaut32|shlwapi|ws2_32|winmm|imm32|setupapi|version|dbghelp|d3d12|dxgi|d3dcompiler|dxcompiler|vulkan-1|ucrtbase|ntdll|bcrypt|crypt32|cfgmgr32|comdlg32|uxtheme|dwmapi|hid|xinput|powrprof|iphlpapi|synchronization|winusb|shcore|comctl32|msvcrt|opengl32|rpcrt4|secur32|userenv|wintrust|dinput8|dsound|mfplat|mf|mfreadwrite|mfuuid|propsys|avrt|d3d11|d3d9|ntdll)' }
+    $_ -notmatch '^(api-ms-win-|ext-ms-|kernel32|user32|gdi32|advapi32|shell32|ole32|oleaut32|shlwapi|ws2_32|winmm|imm32|setupapi|version|dbghelp|d3d12|dxgi|d3dcompiler|dxcompiler|vulkan-1|ucrtbase|ntdll|bcrypt|crypt32|cfgmgr32|comdlg32|uxtheme|dwmapi|hid|xinput|powrprof|iphlpapi|synchronization|winusb|shcore|comctl32|msvcrt|opengl32|rpcrt4|secur32|userenv|wintrust|dinput8|dsound|mfplat|mf|mfreadwrite|mfuuid|propsys|avrt|d3d11|d3d9)' }
 if ($unexpected) { throw "unrecognised imports, decide whether to ship them: $($unexpected -join ', ')" }
 
 if (-not $RedistDir) {
     $roots = @("C:\Program Files\Microsoft Visual Studio", "C:\Program Files (x86)\Microsoft Visual Studio") | Where-Object { Test-Path $_ }
+    $vswhere = "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path $vswhere) {
+        $vsPaths = & $vswhere -all -products * -property installationPath 2>$null
+        foreach ($p in $vsPaths) {
+            if ($p -and (Test-Path $p) -and ($roots -notcontains $p)) { $roots += $p }
+        }
+    }
     $RedistDir = @(foreach ($r in $roots) {
         Get-ChildItem -Path $r -Recurse -Directory -Filter "Microsoft.VC*.CRT" -ErrorAction SilentlyContinue |
             Where-Object { $_.FullName -match '\\Redist\\MSVC\\[0-9.]+\\x64\\' } | Select-Object -ExpandProperty FullName
@@ -76,7 +83,8 @@ if ($tar) {
     Compress-Archive -Path $Stage -DestinationPath $Zip -CompressionLevel Optimal
 }
 $hash = (Get-FileHash -Algorithm SHA256 $Zip).Hash.ToLower()
-"$hash  $(Split-Path -Leaf $Zip)" | Set-Content -NoNewline (Join-Path $OutDir "NCAAFootball14-v$Version-Windows-x64.zip.sha256")
+$shaPath = Join-Path $OutDir "NCAAFootball14-v$Version-Windows-x64.zip.sha256"
+[System.IO.File]::WriteAllText($shaPath, "$hash  $(Split-Path -Leaf $Zip)`n", [System.Text.UTF8Encoding]::new($false))
 
 Write-Output "runtime imports shipped: $($crt -join ', ')"
 Write-Output "from: $RedistDir"
