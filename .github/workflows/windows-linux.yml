@@ -28,7 +28,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
-            clang-18 lld-18 ninja-build cmake pkg-config \
+            clang-19 lld-19 ninja-build cmake pkg-config \
             libvulkan-dev libwayland-dev libxkbcommon-dev libx11-dev libx11-xcb-dev \
             libxcb1-dev libxext-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev \
             libxfixes-dev libxss-dev libxtst-dev libgl-dev libegl-dev libgles2-mesa-dev \
@@ -43,7 +43,7 @@ jobs:
       - name: Build and install ReXGlue SDK (linux-amd64)
         run: |
           cmake -S rexglue-sdk --preset linux-amd64 \
-            -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 \
+            -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19 \
             -DREXGLUE_ENABLE_TRACY=OFF
           cmake --build rexglue-sdk/out/build/linux-amd64 --config Release --target install --parallel "$(nproc)"
 
@@ -52,7 +52,7 @@ jobs:
           cd NCAAFootball14Recomp
           SDK_INSTALL="$PWD/../rexglue-sdk/out/install/linux-amd64"
           cmake --preset linux-amd64-release \
-            -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 \
+            -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19 \
             -DCMAKE_PREFIX_PATH="$SDK_INSTALL"
           cmake --build out/build/linux-amd64-release --target ncaa14_mod_install_test --parallel "$(nproc)"
           ./out/build/linux-amd64-release/ncaa14_mod_install_test --help || true
