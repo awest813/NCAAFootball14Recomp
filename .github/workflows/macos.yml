@@ -31,7 +31,7 @@ jobs:
       - name: Validate macOS packaging scripts and plist
         run: |
           cd NCAAFootball14Recomp
-          bash -n tools/mac_build_sdk.sh tools/mac_build_app.sh tools/package_macos.sh
+          bash -n tools/mac_build_sdk.sh tools/mac_build_app.sh tools/package_macos.sh tools/release_macos.sh
           plutil -lint packaging/macos/Info.plist.in
 
       - name: Build and install ReXGlue SDK (macos-arm64)
