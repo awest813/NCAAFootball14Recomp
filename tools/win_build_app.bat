@@ -1,10 +1,23 @@
 @echo off
-rem Reconfigures and rebuilds the app, then copies the SDK's runtime and GPU
-rem plugin next to the exe, since the plugin loads from that directory.
-rem The SDK checkout: REXGLUE_SDK, else the one beside this checkout.
+setlocal
+rem Reconfigures and rebuilds the app on Windows (auto-initializes VS x64 env
+rem and runs rexglue codegen if generated\default is missing), then stages DLLs.
+if not defined VSCMD_VER (
+  for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2^>nul`) do (
+    if exist "%%i\VC\Auxiliary\Build\vcvars64.bat" call "%%i\VC\Auxiliary\Build\vcvars64.bat" >nul
+  )
+)
 if not defined REXGLUE_SDK set REXGLUE_SDK=%~dp0..\..\rexglue-sdk
 set SDKINST=%REXGLUE_SDK%\out\install\win-amd64
 cd /d "%~dp0.."
+if not exist generated\default\sources.cmake (
+  if not exist assets\game\default.xex (
+    echo Missing assets\game\default.xex. Extract your NCAA Football 14 disc ISO first.
+    goto :fail
+  )
+  echo [%date% %time%] codegen
+  "%SDKINST%\bin\rexglue.exe" codegen ncaafootball14_manifest.toml || goto :fail
+)
 echo [%date% %time%] reconfigure
 if exist out\build\win-amd64-release rmdir /s /q out\build\win-amd64-release
 cmake --preset win-amd64-release "-Drexglue_DIR=%SDKINST:\=/%/lib/cmake/rexglue" %* || goto :fail

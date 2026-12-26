@@ -30,9 +30,11 @@ cp "$HERE/packaging/linux/ncaafootball14.png" "$APPDIR/usr/share/icons/hicolor/2
 ln -sf ncaafootball14.png "$APPDIR/.DirIcon"
 ln -sf usr/bin/ncaafootball14 "$APPDIR/AppRun"
 mkdir -p "$OUT"
+ARCH="${ARCH:-$(uname -m)}"
+APPIMAGE="$OUT/NCAAFootball14-${ARCH}.AppImage"
 RUNTIME_ARG=(); [ -n "${APPIMAGE_RUNTIME:-}" ] && RUNTIME_ARG=(--runtime-file "$APPIMAGE_RUNTIME")
-ARCH=x86_64 $TOOL "${RUNTIME_ARG[@]}" "$APPDIR" "$OUT/NCAAFootball14-x86_64.AppImage"
+ARCH="$ARCH" $TOOL "${RUNTIME_ARG[@]}" "$APPDIR" "$APPIMAGE"
 if command -v sha256sum >/dev/null 2>&1; then
-  (cd "$OUT" && sha256sum "NCAAFootball14-x86_64.AppImage" > "NCAAFootball14-x86_64.AppImage.sha256")
+  (cd "$OUT" && sha256sum "$(basename "$APPIMAGE")" > "$(basename "$APPIMAGE").sha256")
 fi
-ls -la "$OUT/NCAAFootball14-x86_64.AppImage"
+ls -la "$APPIMAGE"

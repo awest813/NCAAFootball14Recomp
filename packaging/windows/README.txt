@@ -11,8 +11,10 @@ Running
 2. Windows may show "Windows protected your PC". This build is not code-signed;
    click More info, then Run anyway. Only download from the project's Releases
    page, and compare the SHA-256 published beside the zip if in doubt.
-3. The launcher asks for the disc image, then offers College Football Revamped
-   if you have its files. Press Enter to play, Esc to quit.
+3. The launcher asks for the disc image (or extracted game folder), then offers
+   College Football Revamped if you have its files. Use the cards to pick
+   resolution scale (1x-7x), FidelityFX CAS/FSR sharpening, and fullscreen.
+   Press Enter (or A on a controller) to play, Esc (or B) to quit.
 
 Where things live
 -----------------

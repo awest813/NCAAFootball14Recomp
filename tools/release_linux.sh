@@ -2,9 +2,11 @@
 # Builds the release AppImage inside an Ubuntu 22.04 container, so the result
 # runs on any distribution with glibc 2.35 or newer. Needs docker.
 set -euo pipefail
+command -v docker >/dev/null 2>&1 || { echo "docker is required to build the Ubuntu 22.04 release AppImage" >&2; exit 1; }
 SDK_SRC="$(cd "${1:?sdk source dir}" && pwd)"
 APP_SRC="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$(mkdir -p "${2:-$APP_SRC/dist}" && cd "${2:-$APP_SRC/dist}" && pwd)"
+UPLOAD_TAG="${RELEASE_TAG:-${3:-}}"
 [ -d "$APP_SRC/generated/default" ] || { echo "generated/default is missing; run rexglue codegen first"; exit 1; }
 JOBS="${JOBS:-$(nproc)}"
 # The instruction-set level for the release. The SDK preset says x86-64-v3
@@ -47,4 +49,8 @@ docker run --rm -e JOBS="$JOBS" -e MARCH="$MARCH" \
       LICENSE_FILE="$([ -f /src/app/LICENSE ] && echo /src/app/LICENSE || echo /work/sdk-src/LICENSE)" \
       APPIMAGETOOL="/work/appimagetool --appimage-extract-and-run" /work/pkg-src/tools/package_linux.sh /work/app /work/sdk-install/lib /out
   '
-ls -la "$OUT"/NCAAFootball14-x86_64.AppImage
+ls -la "$OUT"/NCAAFootball14-*.AppImage
+if [ -n "$UPLOAD_TAG" ]; then
+  command -v gh >/dev/null 2>&1 || { echo "gh CLI not found; cannot upload to $UPLOAD_TAG" >&2; exit 1; }
+  gh release upload "$UPLOAD_TAG" "$OUT"/NCAAFootball14-*.AppImage "$OUT"/NCAAFootball14-*.AppImage.sha256 --clobber
+fi

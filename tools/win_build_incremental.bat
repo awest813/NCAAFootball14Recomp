@@ -1,7 +1,11 @@
 @echo off
-rem Incremental SDK build and install, then the app, then the runtime and GPU
-rem plugin next to the exe, since the plugin loads from that directory.
-rem The SDK checkout: REXGLUE_SDK, else the one beside this checkout.
+setlocal
+rem Incremental SDK build and install, then the app, then stages runtime & GPU DLLs.
+if not defined VSCMD_VER (
+  for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2^>nul`) do (
+    if exist "%%i\VC\Auxiliary\Build\vcvars64.bat" call "%%i\VC\Auxiliary\Build\vcvars64.bat" >nul
+  )
+)
 if not defined REXGLUE_SDK set REXGLUE_SDK=%~dp0..\..\rexglue-sdk
 set SDKINST=%REXGLUE_SDK%\out\install\win-amd64
 cd /d "%REXGLUE_SDK%"

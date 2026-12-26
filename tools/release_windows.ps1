@@ -3,7 +3,8 @@
 param(
     [string]$BuildDir = "",
     [string]$OutDir = "",
-    [string]$RedistDir = ""
+    [string]$RedistDir = "",
+    [string]$UploadTag = ""
 )
 $ErrorActionPreference = "Stop"
 $Here = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
@@ -21,14 +22,31 @@ foreach ($m in $Modules) {
 
 # The CRT imports are read from the binaries: a wrong list is a missing-DLL
 # dialog on someone else's machine and nothing on the build machine.
+function Find-Dumpbin {
+    $cmd = Get-Command dumpbin -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    $vswhere = "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path $vswhere) {
+        $vsPaths = & $vswhere -all -products * -property installationPath 2>$null
+        foreach ($p in $vsPaths) {
+            if (-not $p -or -not (Test-Path $p)) { continue }
+            $found = Get-ChildItem -Path (Join-Path $p "VC\Tools\MSVC") -Recurse -Filter "dumpbin.exe" -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -match '\\Hostx64\\x64\\dumpbin\.exe$' } |
+                Sort-Object FullName | Select-Object -Last 1
+            if ($found) { return $found.FullName }
+        }
+    }
+    return $null
+}
+$script:DumpbinPath = Find-Dumpbin
 function Get-Imports([string]$path) {
     if (Get-Command llvm-readobj -ErrorAction SilentlyContinue) {
         return (& llvm-readobj --coff-imports $path | Select-String '^\s*Name:\s*(\S+)' | ForEach-Object { $_.Matches[0].Groups[1].Value })
     }
-    if (Get-Command dumpbin -ErrorAction SilentlyContinue) {
-        return (& dumpbin /nologo /dependents $path | Select-String '^\s+(\S+\.dll)\s*$' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+    if ($script:DumpbinPath) {
+        return (& $script:DumpbinPath /nologo /dependents $path | Select-String '^\s+(\S+\.dll)\s*$' | ForEach-Object { $_.Matches[0].Groups[1].Value })
     }
-    throw "neither llvm-readobj nor dumpbin on PATH"
+    throw "neither llvm-readobj nor dumpbin found (install Visual Studio C++ Build Tools or LLVM)"
 }
 $imports = @()
 foreach ($m in $Modules) { $imports += Get-Imports (Join-Path $BuildDir $m) }
@@ -91,3 +109,12 @@ Write-Output "from: $RedistDir"
 Write-Output "staged: $((Get-ChildItem $Stage | Select-Object -ExpandProperty Name) -join ', ')"
 Write-Output "$Zip  $((Get-Item $Zip).Length) bytes"
 Write-Output "sha256 $hash"
+
+if ($UploadTag) {
+    if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
+        throw "gh CLI not found on PATH; cannot upload to release $UploadTag"
+    }
+    Write-Output "Uploading to GitHub release $UploadTag..."
+    & gh release upload $UploadTag $Zip $shaPath --clobber
+    if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with $LASTEXITCODE" }
+}
