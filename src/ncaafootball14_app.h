@@ -30,9 +30,11 @@ REXCVAR_DEFINE_STRING(gpu_backend, "vulkan", "GPU",
 #include "ncaa14_cluster_trace.h"
 #include "ncaa14_highlight_trace.h"
 #include "ncaa14_launcher.h"
+#include "ncaa14_perf_hud.h"
 #include "ncaa14_resource_load_trace.h"
 #include "ncaa14_shadow_trace.h"
 #include "ncaa14_service_trace.h"
+#include "ncaa14_windows_polish.h"
 
 // The load-flow step that requests in-game services, the step that drains that
 // request, and the loading-state transition into pregame.
@@ -140,6 +142,7 @@ class Ncaafootball14App : public rex::ReXApp {
     if (!ncaa14::launcher::ShouldShow() || !imgui_drawer()) {
       return defaults;
     }
+    ncaa14::win::ApplyDarkTitleBar();
     REXLOG_INFO("[launcher] shown (game directory {})",
                 defaults.game_data_root.empty() ? "not set" : "from config");
     new ncaa14::launcher::LauncherDialog(imgui_drawer(), immediate_drawer(), app_context(),
@@ -200,13 +203,21 @@ class Ncaafootball14App : public rex::ReXApp {
       if (auto* presenter = gs->presenter()) {
         presenter->RefreshGuestOutputPaintConfigFromCVar();
       }
+      if (imgui_drawer() && window()) {
+        perf_hud_ = new ncaa14::PerfHudDialog(imgui_drawer(), window(), gs);
+      }
     }
+    ncaa14::win::ApplyDarkTitleBar();
 
     StartInputFeed();
     StartPerfMonitor();
   }
 
   void OnShutdown() override {
+    if (perf_hud_) {
+      perf_hud_->DetachAndClose();
+      perf_hud_ = nullptr;
+    }
     perf_stop_.store(true, std::memory_order_release);
     if (perf_thread_.joinable()) {
       perf_thread_.join();
@@ -215,22 +226,14 @@ class Ncaafootball14App : public rex::ReXApp {
     if (input_feed_thread_.joinable()) {
       input_feed_thread_.join();
     }
-#ifdef _WIN32
-    if (timer_period_set_) {
-      timeEndPeriod(1);
-      timer_period_set_ = false;
-    }
-#endif
+    ncaa14::win::RestoreProcessOptimizations();
   }
 
   // The title renders through the Xenos plugin. A double-click passes no
   // flags, so it is the default unless another plugin is named.
   void OnPreSetup(rex::RuntimeConfig& config) override {
-#ifdef _WIN32
-    if (!timer_period_set_ && timeBeginPeriod(1) == TIMERR_NOERROR) {
-      timer_period_set_ = true;
-    }
-#endif
+    ncaa14::win::ApplyProcessOptimizations();
+    ncaa14::win::InstallCrashDialog();
     if (config.gpu_plugin.empty()) config.gpu_plugin = "xenos";
     // Avoid visual tearing on both Vulkan (triple-buffered FIFO / Mailbox) and
     // D3D12 (flip-model without tearing). Explicit config or CLI flags still win.
@@ -356,11 +359,9 @@ class Ncaafootball14App : public rex::ReXApp {
     });
   }
 
+  ncaa14::PerfHudDialog* perf_hud_ = nullptr;
   std::atomic<bool> input_feed_stop_{false};
   std::thread input_feed_thread_;
   std::atomic<bool> perf_stop_{false};
   std::thread perf_thread_;
-#ifdef _WIN32
-  bool timer_period_set_ = false;
-#endif
 };

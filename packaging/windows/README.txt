@@ -14,7 +14,8 @@ Running
 3. The launcher asks for the disc image (or extracted game folder), then offers
    College Football Revamped if you have its files. Use the cards to pick
    resolution scale (1x-7x), FidelityFX CAS/FSR sharpening, and fullscreen.
-   Press Enter (or A on a controller) to play, Esc (or B) to quit.
+   Press Enter (or A on a controller) to play, Esc (or B) to quit, and F3
+   in-game to toggle the FPS and frame-time HUD.
 
 Where things live
 -----------------

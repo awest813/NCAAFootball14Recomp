@@ -18,9 +18,11 @@ if not exist generated\default\sources.cmake (
   echo [%date% %time%] codegen
   "%SDKINST%\bin\rexglue.exe" codegen ncaafootball14_manifest.toml || goto :fail
 )
+set EXTRA_CMAKE=
+where lld-link >nul 2>nul || set EXTRA_CMAKE=-DCMAKE_LINKER_TYPE=MSVC
 echo [%date% %time%] reconfigure
 if exist out\build\win-amd64-release rmdir /s /q out\build\win-amd64-release
-cmake --preset win-amd64-release "-Drexglue_DIR=%SDKINST:\=/%/lib/cmake/rexglue" %* || goto :fail
+cmake --preset win-amd64-release -DCMAKE_C_COMPILER_TARGET=x86_64-pc-windows-msvc -DCMAKE_CXX_COMPILER_TARGET=x86_64-pc-windows-msvc %EXTRA_CMAKE% "-Drexglue_DIR=%SDKINST:\=/%/lib/cmake/rexglue" %* || goto :fail
 echo [%date% %time%] build
 cmake --build out\build\win-amd64-release --config Release --parallel 16 || goto :fail
 copy /y "%SDKINST%\bin\rexgpu-xenos.dll" out\build\win-amd64-release\ || goto :fail
