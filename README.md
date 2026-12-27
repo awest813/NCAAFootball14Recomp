@@ -23,10 +23,12 @@ Download from the Releases page.
   launch it (on first launch, right-click → Open if Gatekeeper warns about an
   unsigned app).
 
-On first run the launcher asks for your disc image (`.iso`) and extracts it.
-It then offers College Football Revamped if you have the mod's files: one
-folder holding its six archives with `DLC.rar` beside them. The launcher
-unpacks and installs the packages. After that it opens straight to PLAY.
+On first run the launcher asks for your disc image (`.iso`) or an already
+extracted game folder (`SELECT FOLDER`), or auto-detects an existing `game`
+folder next to the executable. It then offers College Football Revamped if you
+have the mod's files: one folder holding its six archives with `DLC.rar` beside
+them (or the already-unpacked folder). The launcher unpacks and installs the
+packages. After that it opens straight to PLAY.
 
 Requirements: 64-bit Windows 10 or newer with a Vulkan or Direct3D 12 GPU, a
 Linux distribution with glibc 2.35 or newer (Ubuntu 22.04, Debian 12,
@@ -41,14 +43,14 @@ Windows, `~/.local/share/ncaafootball14` on Linux, and
 ## Building from source
 
 The build needs the SDK from the `ncaa14` branch of
-[LegendaryDoors/rexglue-sdk](https://github.com/LegendaryDoors/rexglue-sdk),
-CMake 3.25 or newer, Ninja, Clang 18 or newer, Python 3, and your own disc
-image. The two checkouts sit side by side.
+[awest813/rexglue-sdk](https://github.com/awest813/rexglue-sdk),
+CMake 3.25 or newer, Ninja, Clang 19 or newer (Clang 18+ on macOS/Windows),
+Python 3, and your own disc image. The two checkouts sit side by side.
 
 **1. Build and install the SDK.**
 
 ```sh
-git clone -b ncaa14 https://github.com/LegendaryDoors/rexglue-sdk.git
+git clone -b ncaa14 https://github.com/awest813/rexglue-sdk.git
 cmake -S rexglue-sdk --preset linux-amd64 -DREXGLUE_ENABLE_TRACY=OFF
 cmake --build rexglue-sdk/out/build/linux-amd64 --config Release --target install --parallel
 ```

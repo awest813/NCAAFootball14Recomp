@@ -13,12 +13,17 @@ HERE="$(cd "$(dirname "$0")/.." && pwd)"
 SDK="${REXGLUE_SDK:-$HERE/../rexglue-sdk}"
 OUT="${RELEASE_OUT:-$HERE/dist}"
 UPLOAD_TAG="${RELEASE_TAG:-}"
+RELEASE_REPO="${RELEASE_REPO:-}"
 SKIP_SDK="${SKIP_SDK:-0}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --upload)
       UPLOAD_TAG="${2:?--upload requires a release tag (e.g. v0.2.0)}"
+      shift 2
+      ;;
+    --repo)
+      RELEASE_REPO="${2:?--repo requires owner/repo}"
       shift 2
       ;;
     --out)
@@ -76,10 +81,13 @@ if [ -n "$UPLOAD_TAG" ]; then
     echo "gh CLI not found; install with 'brew install gh' to upload to GitHub Releases." >&2
     exit 1
   fi
-  echo "[$(date +%H:%M:%S)] Uploading $(basename "$DMG") to GitHub release $UPLOAD_TAG..."
+  REPO="${RELEASE_REPO:-$(git -C "$HERE" remote get-url origin 2>/dev/null | sed -nE 's#.*github\.com[:/]([^/]+/[^/.]+)(\.git)?$#\1#p')}"
+  REPO_ARGS=()
+  [ -n "$REPO" ] && REPO_ARGS=(-R "$REPO")
+  echo "[$(date +%H:%M:%S)] Uploading $(basename "$DMG") to GitHub release $UPLOAD_TAG${REPO:+ ($REPO)}..."
   FILES=("$DMG")
   [ -f "$SHA" ] && FILES+=("$SHA")
-  gh release upload "$UPLOAD_TAG" "${FILES[@]}" --clobber
+  gh release upload "${REPO_ARGS[@]}" "$UPLOAD_TAG" "${FILES[@]}" --clobber
   echo "[$(date +%H:%M:%S)] Uploaded to release $UPLOAD_TAG."
 fi
 

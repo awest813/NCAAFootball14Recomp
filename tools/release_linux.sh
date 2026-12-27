@@ -38,7 +38,8 @@ docker run --rm -e JOBS="$JOBS" -e MARCH="$MARCH" \
       -DCMAKE_C_FLAGS="-march=$MARCH" -DCMAKE_CXX_FLAGS="-march=$MARCH" \
       -DCMAKE_INSTALL_PREFIX=/work/sdk-install -DREXGLUE_ENABLE_TRACY=OFF >/dev/null
     cmake --build /work/sdk --config Release --target install --parallel "$JOBS"
-    cmake -S /src/app -B /work/app --preset linux-amd64-release -DCMAKE_PREFIX_PATH=/work/sdk-install \
+    cmake -S /src/app -B /work/app --preset linux-amd64-release -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20 \
+      -DCMAKE_PREFIX_PATH=/work/sdk-install \
       -DCMAKE_C_FLAGS="-march=$MARCH" -DCMAKE_CXX_FLAGS="-march=$MARCH" >/dev/null
     cmake --build /work/app --target ncaafootball14 --parallel "$JOBS"
     curl -sSL -o /work/appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
@@ -52,5 +53,8 @@ docker run --rm -e JOBS="$JOBS" -e MARCH="$MARCH" \
 ls -la "$OUT"/NCAAFootball14-*.AppImage
 if [ -n "$UPLOAD_TAG" ]; then
   command -v gh >/dev/null 2>&1 || { echo "gh CLI not found; cannot upload to $UPLOAD_TAG" >&2; exit 1; }
-  gh release upload "$UPLOAD_TAG" "$OUT"/NCAAFootball14-*.AppImage "$OUT"/NCAAFootball14-*.AppImage.sha256 --clobber
+  REPO_ARGS=()
+  REPO="${RELEASE_REPO:-$(git -C "$APP_SRC" remote get-url origin 2>/dev/null | sed -nE 's#.*github\.com[:/]([^/]+/[^/.]+)(\.git)?$#\1#p')}"
+  [ -n "$REPO" ] && REPO_ARGS=(-R "$REPO")
+  gh release upload "${REPO_ARGS[@]}" "$UPLOAD_TAG" "$OUT"/NCAAFootball14-*.AppImage "$OUT"/NCAAFootball14-*.AppImage.sha256 --clobber
 fi

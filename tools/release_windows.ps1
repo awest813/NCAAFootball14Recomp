@@ -4,7 +4,8 @@ param(
     [string]$BuildDir = "",
     [string]$OutDir = "",
     [string]$RedistDir = "",
-    [string]$UploadTag = ""
+    [string]$UploadTag = "",
+    [string]$Repo = ""
 )
 $ErrorActionPreference = "Stop"
 $Here = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
@@ -114,7 +115,16 @@ if ($UploadTag) {
     if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
         throw "gh CLI not found on PATH; cannot upload to release $UploadTag"
     }
-    Write-Output "Uploading to GitHub release $UploadTag..."
-    & gh release upload $UploadTag $Zip $shaPath --clobber
+    if (-not $Repo) {
+        $originUrl = (& git -C $Here remote get-url origin 2>$null)
+        if ($originUrl -match 'github\.com[:/]([^/]+/[^/.]+?)(\.git)?$') {
+            $Repo = $Matches[1]
+        }
+    }
+    $ghArgs = @("release", "upload")
+    if ($Repo) { $ghArgs += @("-R", $Repo) }
+    $ghArgs += @($UploadTag, $Zip, $shaPath, "--clobber")
+    Write-Output "Uploading to GitHub release $UploadTag$(if ($Repo) { " ($Repo)" })..."
+    & gh @ghArgs
     if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with $LASTEXITCODE" }
 }
