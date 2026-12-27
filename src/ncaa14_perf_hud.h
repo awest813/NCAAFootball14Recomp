@@ -132,7 +132,7 @@ class PerfHudDialog final : public rex::ui::ImGuiDialog,
 
     if (ImGui::Begin("##ncaa14_perf_hud", nullptr, kFlags)) {
       ImVec4 fps_col(0.32f, 0.92f, 0.48f, 1.0f);
-      if (fps_ < 40.0f) {
+      if (fps_ < 28.0f) {
         fps_col = ImVec4(0.96f, 0.34f, 0.34f, 1.0f);
       } else if (fps_ < 55.0f) {
         fps_col = ImVec4(0.98f, 0.78f, 0.25f, 1.0f);

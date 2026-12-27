@@ -235,14 +235,17 @@ class Ncaafootball14App : public rex::ReXApp {
     ncaa14::win::ApplyProcessOptimizations();
     ncaa14::win::InstallCrashDialog();
     if (config.gpu_plugin.empty()) config.gpu_plugin = "xenos";
-    // Avoid visual tearing on both Vulkan (triple-buffered FIFO / Mailbox) and
-    // D3D12 (flip-model without tearing). Explicit config or CLI flags still win.
+    // Avoid visual tearing while keeping Vulkan presentation non-blocking:
+    // VulkanPresenter prefers MAILBOX (tear-free, non-blocking) and falls back
+    // to IMMEDIATE on drivers without MAILBOX (e.g. Intel Arc Windows) so FIFO
+    // VSync never stalls GPU resolve readback fences.
     auto set_default = [](const char* name, const char* value) {
       if (rex::cvar::GetFlagSource(name) == rex::cvar::Source::kDefault) {
         rex::cvar::SetFlagByName(name, value);
       }
     };
-    set_default("vulkan_allow_present_mode_immediate", "false");
+    set_default("vulkan_allow_present_mode_mailbox", "true");
+    set_default("vulkan_allow_present_mode_immediate", "true");
     set_default("d3d12_allow_variable_refresh_rate_and_tearing", "false");
     // Basic graphic enhancement: FidelityFX CAS sharpening by default (crisp
     // edges with minimal GPU cost). Explicit config or CLI flags still win.
