@@ -77,8 +77,21 @@ cmake --preset linux-amd64-release -DCMAKE_PREFIX_PATH=../rexglue-sdk/out/instal
 cmake --build out/build/linux-amd64-release --target ncaafootball14 --parallel
 ```
 
-On Windows, `tools\win_build_sdk.bat` and `tools\win_build_app.bat` run
-the same steps with the Windows presets; a release build passes
+### Windows quick-start
+
+On Windows, `tools\win_setup.bat` checks your toolchain (with exact `winget`
+install commands for anything missing), clones `awest813/rexglue-sdk`
+(`ncaa14` branch) side-by-side, extracts and verifies `default.xex` from your
+disc ISO, builds the SDK and app, and optionally packages the portable zip:
+
+```bat
+tools\win_setup.bat -CheckOnly
+tools\win_setup.bat -Iso "C:\path\to\NCAA Football 14 (USA).iso"
+tools\win_setup.bat -Package
+```
+
+You can also run `tools\win_build_sdk.bat`, `tools\win_build_app.bat`, and
+`tools\win_build_incremental.bat` individually; a portable release build passes
 `-DCMAKE_C_FLAGS=-march=x86-64-v2 -DCMAKE_CXX_FLAGS=-march=x86-64-v2` to
 both, which is where the SSE4.2 requirement comes from.
 `tools/release_linux.sh` builds the release AppImage inside an Ubuntu 22.04
