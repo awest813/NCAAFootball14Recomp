@@ -124,6 +124,7 @@ inline LONG WINAPI UnhandledCrashFilter(EXCEPTION_POINTERS* info) {
       L"NCAA Football 14 Recompiled encountered an unexpected error and needs to close.\n\n"
       L"Exception: 0x%08lX at 0x%p\n\n"
       L"Crash details were saved to:\n%ls\n\n"
+      L"Session logs are in:\n%%LOCALAPPDATA%%\\ncaafootball14\\\n\n"
       L"Tip: If this happened after changing graphics settings, try switching between Vulkan and "
       L"D3D12 or lowering SCALE in the launcher.",
       static_cast<unsigned long>(code), addr, crash_path.c_str());

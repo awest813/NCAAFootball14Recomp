@@ -438,6 +438,7 @@ class InstallJob {
     for (const auto& entry : std::filesystem::directory_iterator(source, ec)) {
       if (!entry.is_regular_file(ec)) continue;
       if (Lower(PathToUtf8(entry.path().extension())) != ".ast") continue;
+      if (entry.file_size(ec) == 0 || ec) continue;
       // The disc's own spelling of the name wins, whatever case the download used.
       const std::string stem = Lower(PathToUtf8(entry.path().stem()));
       for (const auto& disc : std::filesystem::directory_iterator(stock_game, ec)) {
@@ -521,7 +522,8 @@ class InstallJob {
     for (const auto& entry : std::filesystem::directory_iterator(check.source_dir, ec)) {
       if (entry.is_directory(ec)) {
         const std::string dname = Lower(PathToUtf8(entry.path().filename()));
-        if (dname == "dlc" || dname == "454109b6" || dname == "00000002") {
+        if (dname == "dlc" || dname == "content" || dname == "0000000000000000" ||
+            dname == "454109b6" || dname == "00000002") {
           if (check.dlc.empty() || dname == "dlc") check.dlc = entry.path();
         }
       }
@@ -536,6 +538,12 @@ class InstallJob {
         }
       }
     }
+    // Also accept STFS packages unpacked directly beside the .ast archives
+    // (no dlc/ subfolder), when neither dlc/ nor DLC.rar is present.
+    if (check.dlc.empty() && check.packed.empty() &&
+        (!Packages(check.source_dir).empty() || !Alternatives(check.source_dir, false).empty())) {
+      check.dlc = check.source_dir;
+    }
     if (check.dlc.empty() && check.packed.empty()) {
       if (!unsupported_packed.empty()) {
         check.problem = "Extract " + PathToUtf8(unsupported_packed.filename()) +
@@ -546,9 +554,10 @@ class InstallJob {
       return check;
     }
     if (!check.dlc.empty()) {
-      const std::filesystem::path resolved = ResolveDlcDir(check.dlc);
+      const std::filesystem::path resolved =
+          (check.dlc == check.source_dir) ? check.dlc : ResolveDlcDir(check.dlc);
       check.packages = Packages(resolved);
-      if (check.packages.empty()) {
+      if (check.packages.empty() && Alternatives(resolved, false).empty()) {
         if (!check.packed.empty()) {
           check.dlc.clear();
         } else {
@@ -789,11 +798,20 @@ class InstallJob {
       stock_files.push_back(entry.path());
     }
     // Everything under the player's dlc/ comes along, alternatives included;
-    // the game sees only the packages at the top.
+    // the game sees only the packages at the top. When packages were unpacked
+    // directly beside the .ast archives (check.dlc == check.source_dir), copy
+    // only STFS packages and alternatives subfolders, never the .ast archives.
     std::vector<std::filesystem::path> dlc_files;
     if (!unpacked) {
-      for (const auto& entry : std::filesystem::recursive_directory_iterator(check.dlc, ec)) {
-        if (entry.is_regular_file(ec)) dlc_files.push_back(entry.path());
+      if (check.dlc == check.source_dir) {
+        for (const auto& pkg : Packages(check.dlc)) dlc_files.push_back(pkg);
+        for (const auto& alt : Alternatives(check.dlc, false)) {
+          for (const auto& opt : alt.options) dlc_files.push_back(opt);
+        }
+      } else {
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(check.dlc, ec)) {
+          if (entry.is_regular_file(ec)) dlc_files.push_back(entry.path());
+        }
       }
     }
     total_ = stock_files.size() + archives_.size() + dlc_files.size();

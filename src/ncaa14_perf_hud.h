@@ -95,7 +95,7 @@ class PerfHudDialog final : public rex::ui::ImGuiDialog,
     // Update displayed FPS every 250ms for readable stability.
     const double elapsed_s = std::chrono::duration<double>(now - last_sample_time_).count();
     if (elapsed_s >= 0.25) {
-      const uint64_t dswaps = swaps - last_swap_count_;
+      const uint64_t dswaps = (swaps >= last_swap_count_) ? (swaps - last_swap_count_) : 0;
       fps_ = static_cast<float>(double(dswaps) / elapsed_s);
       frame_ms_ = (fps_ > 0.1f) ? (1000.0f / fps_) : 0.0f;
       last_sample_time_ = now;
@@ -113,11 +113,19 @@ class PerfHudDialog final : public rex::ui::ImGuiDialog,
     }
 
     const int scale = std::max(1, rex::cvar::Query<int32_t>("draw_resolution_scale_x"));
-    const char* res_label = (scale == 1) ? "720p" : (scale == 2) ? "1440p" : (scale == 3) ? "4K" : "HD";
+    char res_buf[16];
+    if (scale == 3) {
+      std::snprintf(res_buf, sizeof(res_buf), "4K");
+    } else if (scale == 6) {
+      std::snprintf(res_buf, sizeof(res_buf), "8K");
+    } else {
+      std::snprintf(res_buf, sizeof(res_buf), "%dp", scale * 720);
+    }
     const std::string fx = rex::cvar::Query<std::string>("present_effect");
     const char* fx_label = (fx == "cas") ? "CAS" : (fx == "fsr") ? "FSR" : "OFF";
     const std::string backend = rex::cvar::Query<std::string>("gpu_backend");
-    const char* api_label = (backend == "d3d12") ? "D3D12" : "Vulkan";
+    const char* api_label =
+        (backend == "d3d12") ? "D3D12" : (backend == "vulkan") ? "Vulkan" : "Auto";
 
     ImGui::SetNextWindowPos(ImVec2(12.0f, 12.0f), ImGuiCond_Always);
     ImGui::SetNextWindowBgAlpha(0.72f);
@@ -144,7 +152,7 @@ class PerfHudDialog final : public rex::ui::ImGuiDialog,
         ImGui::SameLine();
         ImGui::TextColored(ImVec4(0.68f, 0.72f, 0.78f, 1.0f), " | 1%% %.1f", low1_fps_);
       }
-      ImGui::TextColored(ImVec4(0.66f, 0.70f, 0.76f, 1.0f), "%s  %s  %s  [F3]", res_label,
+      ImGui::TextColored(ImVec4(0.66f, 0.70f, 0.76f, 1.0f), "%s  %s  %s  [F3]", res_buf,
                          fx_label, api_label);
     }
     ImGui::End();
