@@ -1,15 +1,18 @@
-# One-command Windows setup, preflight check, ISO extractor, and builder
-# for NCAA Football 14 Recompiled.
+﻿# One-command Windows setup, preflight check, ISO auto-finder/picker, and builder
+# for NCAA Football 14 Recompiled. You only need your own NCAA Football 14 (.iso).
 #
-# Usage (recommended via tools\win_setup.bat to bypass PowerShell execution policy):
-#   tools\win_setup.bat -CheckOnly
-#   tools\win_setup.bat -Iso "C:\path\to\NCAA Football 14 (USA).iso"
-#   tools\win_setup.bat -Iso "C:\path\to\NCAA Football 14 (USA).iso" -Package
-#   tools\win_setup.bat -RebuildSdk -RebuildApp
+# Usage (recommended via tools\win_setup.bat — or drag-and-drop your .iso onto it):
+#   tools\win_setup.bat                                           # auto-finds or prompts for .iso, installs missing tools, builds everything
+#   tools\win_setup.bat "C:\path\to\NCAA Football 14 (USA).iso"   # positional ISO path (also works via drag-and-drop)
+#   tools\win_setup.bat -CheckOnly                                # verify toolchain without building
+#   tools\win_setup.bat -Package                                  # also create portable dist\NCAAFootball14-v*-Windows-x64.zip
 param(
+    [Parameter(Position = 0)]
     [string]$Iso = "",
     [string]$SdkDir = "",
     [switch]$CheckOnly,
+    [switch]$InstallPrereqs,
+    [switch]$NoPrompt,
     [switch]$RebuildSdk,
     [switch]$RebuildApp,
     [switch]$Package,
@@ -27,6 +30,49 @@ function Write-Ok($msg)   { Write-Host "  [OK]   $msg" -ForegroundColor Green }
 function Write-Warn($msg) { Write-Host "  [WARN] $msg" -ForegroundColor Yellow }
 function Write-Err($msg)  { Write-Host "  [MISS] $msg" -ForegroundColor Red }
 
+function Refresh-ProcessPath {
+    $machine = [Environment]::GetEnvironmentVariable("Path", "Machine")
+    $user    = [Environment]::GetEnvironmentVariable("Path", "User")
+    $extras  = @(
+        "C:\Program Files\LLVM\bin",
+        "C:\Program Files\CMake\bin",
+        "C:\Program Files\Git\cmd"
+    ) | Where-Object { Test-Path $_ }
+    $parts = @($machine, $user) + $extras | Where-Object { $_ }
+    $env:Path = ($parts -join ";")
+}
+
+function Find-DefaultIso {
+    $searchDirs = @(
+        $RepoRoot,
+        (Join-Path $env:USERPROFILE "Downloads"),
+        (Join-Path $env:USERPROFILE "Desktop")
+    ) | Where-Object { $_ -and (Test-Path $_) }
+    foreach ($d in $searchDirs) {
+        $match = Get-ChildItem -Path $d -Depth 2 -Filter "*.iso" -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match 'NCAA.*14|Football.*14' } |
+            Sort-Object Length -Descending |
+            Select-Object -First 1
+        if ($match) { return $match.FullName }
+    }
+    return ""
+}
+
+function Pick-IsoDialog {
+    try {
+        Add-Type -AssemblyName System.Windows.Forms
+        $dlg = New-Object System.Windows.Forms.OpenFileDialog
+        $dlg.Title = "Select your NCAA Football 14 (USA) disc image (.iso)"
+        $dlg.Filter = "Xbox 360 Disc Images (*.iso)|*.iso|All Files (*.*)|*.*"
+        $dlDir = Join-Path $env:USERPROFILE "Downloads"
+        if (Test-Path $dlDir) { $dlg.InitialDirectory = $dlDir }
+        if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+            return $dlg.FileName
+        }
+    } catch { }
+    return ""
+}
+
 Write-Host "`n=== NCAA Football 14 Recompiled - Windows Setup & Preflight ===`n" -ForegroundColor Cyan
 
 $missing = @()
@@ -41,16 +87,16 @@ if ($vsPath -and (Test-Path (Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
     Write-Ok "Visual Studio C++ x64 Build Tools: $vsPath"
 } else {
     Write-Err "Visual Studio 2022 C++ Build Tools (x64) not found"
-    $missing += 'winget install Microsoft.VisualStudio.2022.BuildTools --override "--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"'
+    $missing += @{ Name = "VS 2022 C++ Build Tools"; Id = "Microsoft.VisualStudio.2022.BuildTools"; Override = "--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended" }
 }
 
 # 2. Required CLI tools
 $tools = @(
-    @{ Name = "git";     Hint = "winget install Git.Git" },
-    @{ Name = "cmake";   Hint = "winget install Kitware.CMake" },
-    @{ Name = "ninja";   Hint = "winget install Ninja-build.Ninja" },
-    @{ Name = "clang++"; Hint = "winget install LLVM.LLVM" },
-    @{ Name = "python";  Hint = "winget install Python.Python.3.12" }
+    @{ Name = "git";     Id = "Git.Git" },
+    @{ Name = "cmake";   Id = "Kitware.CMake" },
+    @{ Name = "ninja";   Id = "Ninja-build.Ninja" },
+    @{ Name = "clang++"; Id = "LLVM.LLVM" },
+    @{ Name = "python";  Id = "Python.Python.3.12" }
 )
 foreach ($t in $tools) {
     $cmd = Get-Command $t.Name -ErrorAction SilentlyContinue
@@ -58,7 +104,7 @@ foreach ($t in $tools) {
         Write-Ok "$($t.Name): $($cmd.Source)"
     } else {
         Write-Err "$($t.Name) not found on PATH"
-        $missing += $t.Hint
+        $missing += @{ Name = $t.Name; Id = $t.Id; Override = "" }
     }
 }
 
@@ -66,7 +112,7 @@ foreach ($t in $tools) {
 if ($env:VULKAN_SDK -and (Test-Path $env:VULKAN_SDK)) {
     Write-Ok "Vulkan SDK: $env:VULKAN_SDK"
 } else {
-    Write-Warn "VULKAN_SDK env var not set (optional if Vulkan headers are bundled; install LunarG Vulkan SDK if needed)"
+    Write-Warn "VULKAN_SDK env var not set (optional; bundled headers are used if present)"
 }
 if (Get-Command llvm-rc -ErrorAction SilentlyContinue) {
     Write-Ok "llvm-rc: $((Get-Command llvm-rc).Source)"
@@ -81,7 +127,7 @@ if (Test-Path (Join-Path $SdkDir "CMakeLists.txt")) {
     Write-Warn "ReXGlue SDK not cloned yet at $SdkDir (will auto-clone awest813/rexglue-sdk -b ncaa14)"
 }
 
-# 5. Game default.xex check
+# 5. Game default.xex / ISO check
 $xexPath = Join-Path $RepoRoot "assets\game\default.xex"
 if (Test-Path $xexPath) {
     $len = (Get-Item $xexPath).Length
@@ -91,16 +137,55 @@ if (Test-Path $xexPath) {
     } else {
         Write-Warn "assets\game\default.xex size=$len sha1=$sha1 (expected base disc 0.0.0.2: $ExpectedXexSize bytes, $ExpectedXexSha1)"
     }
-} elseif ($Iso) {
-    Write-Ok "Will extract default.xex from ISO: $Iso"
 } else {
-    Write-Warn "assets\game\default.xex not present yet (pass -Iso `"path\to\NCAA Football 14 (USA).iso`" to extract)"
+    if (-not $Iso) {
+        $autoIso = Find-DefaultIso
+        if ($autoIso) {
+            $Iso = $autoIso
+            Write-Ok "Auto-detected disc image: $Iso"
+        }
+    }
+    if ($Iso) {
+        Write-Ok "Will extract default.xex from ISO: $Iso"
+    } else {
+        Write-Warn "assets\game\default.xex not present yet (will prompt you to select your .iso)"
+    }
 }
 
+# Offer to auto-install any missing prerequisites via winget
 if ($missing.Count -gt 0) {
-    Write-Host "`nMissing required build tools. Install them and re-open your terminal:" -ForegroundColor Red
-    foreach ($m in $missing) { Write-Host "  $m" }
-    exit 1
+    $hasWinget = [bool](Get-Command winget -ErrorAction SilentlyContinue)
+    if ($CheckOnly -or -not $hasWinget) {
+        Write-Host "`nMissing required build tools. Install them and re-open your terminal:" -ForegroundColor Red
+        foreach ($m in $missing) {
+            if ($m.Override) {
+                Write-Host "  winget install $($m.Id) --override `"$($m.Override)`""
+            } else {
+                Write-Host "  winget install $($m.Id)"
+            }
+        }
+        exit 1
+    }
+
+    $doInstall = $InstallPrereqs.IsPresent
+    if (-not $doInstall -and -not $NoPrompt) {
+        Write-Host ""
+        $ans = Read-Host "Install $($missing.Count) missing build tool(s) automatically with winget? [Y/n]"
+        $doInstall = ([string]::IsNullOrWhiteSpace($ans) -or $ans -match '^[Yy]')
+    }
+    if (-not $doInstall) {
+        Write-Host "Aborted. Re-run with -InstallPrereqs or install the missing tools above." -ForegroundColor Yellow
+        exit 1
+    }
+    foreach ($m in $missing) {
+        Write-Host "`nInstalling $($m.Name) via winget..." -ForegroundColor Cyan
+        $wgArgs = @("install", "--id", $m.Id, "-e", "--accept-package-agreements", "--accept-source-agreements")
+        if ($m.Override) { $wgArgs += @("--override", $m.Override) }
+        & winget @wgArgs
+        if ($LASTEXITCODE -ne 0) { throw "winget install failed for $($m.Name)" }
+    }
+    Refresh-ProcessPath
+    Write-Ok "Prerequisites installed and PATH refreshed."
 }
 
 if ($CheckOnly) {
@@ -115,8 +200,18 @@ if (-not (Test-Path (Join-Path $SdkDir "CMakeLists.txt"))) {
     if ($LASTEXITCODE -ne 0) { throw "git clone rexglue-sdk failed" }
 }
 
-# Step B: Extract ISO if provided
-if ($Iso) {
+# Step B: Locate and extract ISO if default.xex is missing
+if (-not (Test-Path $xexPath) -and -not (Test-Path (Join-Path $RepoRoot "generated\default\sources.cmake"))) {
+    if (-not $Iso -and -not $NoPrompt) {
+        Write-Host "`nSelect your NCAA Football 14 (USA) .iso file..." -ForegroundColor Cyan
+        $Iso = Pick-IsoDialog
+    }
+    if (-not $Iso) {
+        throw "No ISO selected. Drag your NCAA Football 14 .iso onto tools\win_setup.bat or pass it as an argument."
+    }
+}
+
+if ($Iso -and -not (Test-Path $xexPath)) {
     if (-not (Test-Path -LiteralPath $Iso -PathType Leaf)) {
         throw "ISO file not found: $Iso"
     }
@@ -130,10 +225,6 @@ if ($Iso) {
         throw "Extracted default.xex SHA-1 ($sha1) does not match base disc 0.0.0.2 ($ExpectedXexSha1). Do not use a title update."
     }
     Write-Ok "Verified base disc 0.0.0.2 default.xex"
-}
-
-if (-not (Test-Path $xexPath) -and -not (Test-Path (Join-Path $RepoRoot "generated\default\sources.cmake"))) {
-    throw "Missing assets\game\default.xex. Re-run with: tools\win_setup.bat -Iso `"C:\path\to\NCAA Football 14 (USA).iso`""
 }
 
 # Step C: Build ReXGlue SDK if not installed or -RebuildSdk requested

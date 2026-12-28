@@ -77,16 +77,19 @@ cmake --preset linux-amd64-release -DCMAKE_PREFIX_PATH=../rexglue-sdk/out/instal
 cmake --build out/build/linux-amd64-release --target ncaafootball14 --parallel
 ```
 
-### Windows quick-start
+### Windows quick-start (you only need the `.iso`)
 
-On Windows, `tools\win_setup.bat` checks your toolchain (with exact `winget`
-install commands for anything missing), clones `awest813/rexglue-sdk`
-(`ncaa14` branch) side-by-side, extracts and verifies `default.xex` from your
-disc ISO, builds the SDK and app, and optionally packages the portable zip:
+On Windows, double-click **`tools\win_setup.bat`** (or drag your
+`NCAA Football 14 (USA).iso` directly onto it). It automatically:
+1. Checks your build tools and offers to install anything missing via `winget`.
+2. Clones `awest813/rexglue-sdk` (`ncaa14` branch) side-by-side.
+3. Auto-finds your `.iso` in `Downloads` / `Desktop` (or opens a file picker),
+   extracts `default.xex`, and verifies its base-disc `0.0.0.2` SHA-1.
+4. Builds the SDK, runs codegen, builds `ncaafootball14.exe`, and stages DLLs.
 
 ```bat
-tools\win_setup.bat -CheckOnly
-tools\win_setup.bat -Iso "C:\path\to\NCAA Football 14 (USA).iso"
+tools\win_setup.bat
+tools\win_setup.bat "C:\path\to\NCAA Football 14 (USA).iso"
 tools\win_setup.bat -Package
 ```
 
