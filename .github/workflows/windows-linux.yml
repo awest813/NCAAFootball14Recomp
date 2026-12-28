@@ -38,7 +38,7 @@ jobs:
       - name: Validate Linux packaging scripts and desktop entry
         run: |
           cd NCAAFootball14Recomp
-          bash -n tools/package_linux.sh tools/release_linux.sh
+          bash -n tools/package_linux.sh tools/release_linux.sh tools/linux_setup.sh tools/steamdeck_install.sh
 
       - name: Build and install ReXGlue SDK (linux-amd64)
         run: |

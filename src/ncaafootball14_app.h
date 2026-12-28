@@ -285,9 +285,16 @@ class Ncaafootball14App : public rex::ReXApp {
       set_default("texture_cache_memory_limit_hard", "2048");
     }
 
-    // Default to keyboard and mouse; the SDK's default is a controller only.
-    // A config file or a command line option still wins.
-    set_default("mnk_mode", "true");
+    // Default to keyboard and mouse on desktop; on Steam Deck / Gamescope
+    // Gaming Mode, default to gamepad-first + fullscreen native 720p for locked
+    // 60 FPS and battery efficiency. Explicit config or CLI flags always win.
+    const bool steam_deck = ncaa14::launcher::IsSteamDeck();
+    if (steam_deck) {
+      set_default("mnk_mode", "false");
+      set_default("fullscreen", "true");
+    } else {
+      set_default("mnk_mode", "true");
+    }
     if (ncaa14::launcher::ShouldShow()) ncaa14::launcher::PrepareWindow();
   }
 

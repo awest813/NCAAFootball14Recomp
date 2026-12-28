@@ -28,7 +28,17 @@ cp "$HERE/packaging/linux/ncaafootball14.desktop" "$APPDIR/usr/share/application
 cp "$HERE/packaging/linux/ncaafootball14.png" "$APPDIR/ncaafootball14.png"
 cp "$HERE/packaging/linux/ncaafootball14.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/ncaafootball14.png"
 ln -sf ncaafootball14.png "$APPDIR/.DirIcon"
-ln -sf usr/bin/ncaafootball14 "$APPDIR/AppRun"
+cat > "$APPDIR/AppRun" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$HERE/usr/bin"
+# Use Xbox positional button labels (A/B/X/Y) on Steam Deck and avoid Wayland libdecor issues.
+export SDL_GAMECONTROLLER_USE_BUTTON_LABELS="${SDL_GAMECONTROLLER_USE_BUTTON_LABELS:-0}"
+export SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR="${SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR:-0}"
+exec "$HERE/usr/bin/ncaafootball14" --gpu_plugin=xenos "$@"
+EOF
+chmod +x "$APPDIR/AppRun"
 mkdir -p "$OUT"
 ARCH="${ARCH:-$(uname -m)}"
 APPIMAGE="$OUT/NCAAFootball14-${ARCH}.AppImage"

@@ -19,6 +19,13 @@ Download from the Releases page.
   will say it protected your PC because the build is not signed: More info,
   then Run anyway.
 - **Linux:** make the AppImage executable and run it.
+- **Steam Deck / SteamOS:** download the Linux `.AppImage` (or run
+  `./tools/steamdeck_install.sh NCAAFootball14-x86_64.AppImage` in Desktop
+  Mode to add it to your Applications menu and pre-extract your `.iso` from
+  `~/Downloads` or microSD `/run/media/mmcblk0p1`), then add it to Steam as a
+  Non-Steam Game. In Gaming Mode it automatically defaults to the built-in
+  gamepad, fullscreen native 720p (locked 60 FPS with CAS sharpening), and
+  auto-detects `game/` folders on your microSD card or beside the AppImage.
 - **macOS:** open the `.dmg`, drag `NCAA Football 14.app` to Applications, and
   launch it (on first launch, right-click → Open if Gatekeeper warns about an
   unsigned app).

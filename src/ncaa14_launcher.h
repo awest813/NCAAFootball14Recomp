@@ -1252,15 +1252,30 @@ class KeyArt {
   Image logo_;
 };
 
-// The launcher is a desktop window and must not come up fullscreen; the
-// fullscreen choice belongs to the game and is applied at PLAY.
+// Detect Steam Deck / SteamOS / Gamescope Gaming Mode on Linux.
+inline bool IsSteamDeck() {
+#ifdef __linux__
+  auto env_true = [](const char* name) {
+    const char* v = std::getenv(name);
+    return v && *v && v[0] != '0';
+  };
+  return env_true("SteamDeck") || env_true("SteamOS") || env_true("GAMESCOPE_WAYLAND_DISPLAY");
+#else
+  return false;
+#endif
+}
+
+// The launcher is a desktop window and must not come up fullscreen on desktop;
+// on Gamescope/Steam Deck Gaming Mode, keep fullscreen enabled.
 inline bool& GameFullscreen() {
   static bool value = true;
   return value;
 }
 inline void PrepareWindow() {
   GameFullscreen() = rex::cvar::Query<bool>("fullscreen");
-  rex::cvar::SetFlagByName("fullscreen", "false");
+  if (!IsSteamDeck()) {
+    rex::cvar::SetFlagByName("fullscreen", "false");
+  }
 }
 
 // The dialog itself.
@@ -1280,11 +1295,25 @@ class LauncherDialog final : public rex::ui::ImGuiDialog,
     game_dir_ = PathToUtf8(defaults_.game_data_root);
     if (!IsGameDir(PathFromUtf8(game_dir_))) {
       std::error_code ec;
-      const std::filesystem::path candidates[] = {
+      std::vector<std::filesystem::path> candidates = {
           defaults_.user_data_root / "game",
           rex::filesystem::GetExecutableFolder() / "game",
           std::filesystem::current_path(ec) / "assets" / "game",
       };
+#ifdef __linux__
+      if (const char* appimage = std::getenv("APPIMAGE"); appimage && *appimage) {
+        const auto app_dir = std::filesystem::path(appimage).parent_path();
+        candidates.push_back(app_dir / "game");
+      }
+      if (const char* home = std::getenv("HOME"); home && *home) {
+        const auto h = std::filesystem::path(home);
+        candidates.push_back(h / "Games" / "NCAAFootball14" / "game");
+        candidates.push_back(h / "Games" / "NCAAFootball14");
+      }
+      // Steam Deck microSD card default mount paths.
+      candidates.push_back("/run/media/mmcblk0p1/NCAAFootball14/game");
+      candidates.push_back("/run/media/mmcblk0p1/NCAAFootball14");
+#endif
       for (const auto& candidate : candidates) {
         if (IsGameDir(candidate)) {
           game_dir_ = PathToUtf8(candidate);
