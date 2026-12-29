@@ -110,6 +110,22 @@ container, `tools\release_windows.ps1` builds the Windows zip, and on macOS
 build the SDK, app, and `.dmg` bundle (requires Xcode Command Line Tools 16+ or
 Homebrew LLVM Clang 18+, `cmake`, `ninja`, and `molten-vk` / `vulkan-loader`).
 
+## CFB Revamped Modding Tools (Xbox 360 `.AST` & `XPR2`)
+
+The `tools/` directory includes standalone Python utilities for inspecting,
+validating, and customizing installed **College Football Revamped** Xbox 360
+mod files (without touching stock game files):
+
+- `tools/cfbr_ast.py` — inspect, diff, deep-validate, extract, repack, and
+  surgically patch EA `BGFA1.05` (`.AST`) archives, plus convert Xbox 360
+  XG-tiled `XPR2` (`TX2D`) textures to/from standard PC `.DDS`.
+- `tools/cfbr_pack.py` — inventory installed DLC uniform/helmet assets,
+  export/import `*_big.ast` textures with PNG previews, install modular
+  override DLC packs, and patch nested stadium/field/UI sub-archives.
+- `tools/cfbr_apply_screens.py` — replace the CFB Revamped Start Menu and
+  all 16 loading screens with custom 16:9 artwork framed for NCAA 14's UI.
+- `tools/test_cfbr_tools.py` — standalone unit tests (`python tools/test_cfbr_tools.py`).
+
 ## Licence
 
 BSD-3-Clause, in [LICENSE](LICENSE), together with the notices for the

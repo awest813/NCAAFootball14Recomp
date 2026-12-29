@@ -246,6 +246,7 @@ class Ncaafootball14App : public rex::ReXApp {
     };
     set_default("vulkan_allow_present_mode_mailbox", "true");
     set_default("vulkan_allow_present_mode_immediate", "true");
+    set_default("vulkan_immediate_dwm_flush", "true");
     set_default("d3d12_allow_variable_refresh_rate_and_tearing", "false");
     // Basic graphic enhancement: FidelityFX CAS sharpening by default (crisp
     // edges with minimal GPU cost). Explicit config or CLI flags still win.
