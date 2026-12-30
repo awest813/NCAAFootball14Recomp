@@ -246,7 +246,7 @@ class Ncaafootball14App : public rex::ReXApp {
     };
     set_default("vulkan_allow_present_mode_mailbox", "true");
     set_default("vulkan_allow_present_mode_immediate", "true");
-    set_default("vulkan_immediate_dwm_flush", "true");
+    set_default("vulkan_immediate_dwm_flush", "false");
     set_default("d3d12_allow_variable_refresh_rate_and_tearing", "false");
     // Basic graphic enhancement: FidelityFX CAS sharpening by default (crisp
     // edges with minimal GPU cost). Explicit config or CLI flags still win.
@@ -274,6 +274,11 @@ class Ncaafootball14App : public rex::ReXApp {
     // (fences/waits still flush on demand) to cut driver submission overhead.
     set_default("render_target_path_d3d12", "rtv");
     set_default("vulkan_submit_on_primary_buffer_end", "false");
+    // Exact Xenos D24FS8 float24 depth conversion in pixel shaders prevents
+    // far-plane skybox and distant stadium Z-clipping (black skyboxes / dark
+    // silhouettes in CFB Revamped and Stock) while maintaining locked 60 FPS.
+    set_default("depth_float24_round", "true");
+    set_default("depth_float24_convert_in_pixel_shader", "true");
 
     // When internal resolution scaling (1440p / 4K+) is active, give the
     // texture cache headroom for scaled render targets and sample from the
